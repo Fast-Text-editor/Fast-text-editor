@@ -807,6 +807,8 @@ pub struct App {
     pub scripts: ScriptHost,
     /// Discovers plugins on disk and tracks which are enabled.
     pub plugin_manager: PluginManager,
+    /// Enabled extensions that failed to load, surfaced in the command palette.
+    pub plugin_load_failures: Vec<(PathBuf, String)>,
     /// Language server sessions.
     pub lsp: LspManager,
     /// Active completion popup, if any.
@@ -1063,6 +1065,7 @@ impl App {
         let sidebar = Sidebar::new(default_root(&editors));
         let plugin_manager = PluginManager::discover(plugin_dirs(), plugins_state_path());
         let (plugins, scripts) = plugin_manager.build_hosts();
+        let plugin_load_failures = plugin_manager.load_failures();
         let user_themes = match Config::theme_dir() {
             Some(dir) => fast_text_theme::Theme::load_dir(dir)
                 .0
@@ -1100,6 +1103,7 @@ impl App {
             plugins,
             scripts,
             plugin_manager,
+            plugin_load_failures,
             lsp: LspManager::new(lsp),
             completion: None,
             console_visible: false,
@@ -1698,6 +1702,19 @@ impl App {
     pub fn run_plugin_command(&mut self, title: &str) {
         if let Some(name) = title.strip_prefix("Macro: ") {
             self.run_named_macro(name);
+            return;
+        }
+        if title.starts_with("FT error: ") {
+            if let Some((path, error)) = self
+                .plugin_error_titles()
+                .into_iter()
+                .zip(self.plugin_load_failures.iter())
+                .find_map(|(candidate, failure)| {
+                    (candidate == title).then(|| (failure.0.clone(), failure.1.clone()))
+                })
+            {
+                self.set_error(format!("{}: {}", path.display(), error));
+            }
             return;
         }
         if self.run_builtin_command(title) {
@@ -2414,6 +2431,23 @@ impl App {
         self.update_tx.clone()
     }
 
+    /// Command-palette entries for extensions that failed to load.
+    ///
+    /// Each entry carries the extension path and its first parse/load error,
+    /// so a bad manifest is distinguishable from a broken script.
+    pub fn plugin_error_titles(&self) -> Vec<String> {
+        self.plugin_load_failures
+            .iter()
+            .map(|(path, error)| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                format!("FT error: {name} — {error} ({})", path.display())
+            })
+            .collect()
+    }
+
     /// Every registered command title: built-ins, Rhai plugins, TextWrite scripts.
     pub fn command_titles(&self) -> Vec<String> {
         let mut titles: Vec<String> = BUILTIN_COMMANDS.iter().map(|s| s.to_string()).collect();
@@ -2422,6 +2456,7 @@ impl App {
         titles.extend(self.plugins.command_titles());
         titles.extend(self.scripts.command_titles());
         titles.extend(self.macro_command_titles());
+        titles.extend(self.plugin_error_titles());
         titles.sort();
         titles.dedup();
         titles
@@ -3669,6 +3704,7 @@ impl App {
         let (plugins, scripts) = self.plugin_manager.build_hosts();
         self.plugins = plugins;
         self.scripts = scripts;
+        self.plugin_load_failures = self.plugin_manager.load_failures();
         if let Some(notice) = self.plugin_manager.take_notice() {
             self.set_message(notice);
             return;
@@ -5712,6 +5748,30 @@ mod tests {
         assert_eq!(
             app.command_matches("tick"),
             vec!["TextWrite tick".to_string()]
+        );
+    }
+
+    #[test]
+    fn command_palette_exposes_ft_load_failures() {
+        let mut app = empty_app();
+        app.plugin_load_failures = vec![(
+            PathBuf::from("/tmp/plugins/bad-ext"),
+            "ft.toml: expected `=`".to_string(),
+        )];
+        let titles = app.command_titles();
+        let title = titles
+            .iter()
+            .find(|title| title.starts_with("FT error: "))
+            .expect("load failure should be in the palette")
+            .clone();
+        assert!(title.contains("bad-ext"), "{title}");
+        assert!(title.contains("expected `=`"), "{title}");
+        assert!(title.contains("/tmp/plugins/bad-ext"), "{title}");
+        app.run_plugin_command(&title);
+        assert!(app.is_error);
+        assert_eq!(
+            app.message.as_deref(),
+            Some("/tmp/plugins/bad-ext: ft.toml: expected `=`")
         );
     }
 

@@ -465,6 +465,24 @@ impl PluginManager {
         true
     }
 
+    /// Enabled plugins that failed to load, with their path and first error.
+    ///
+    /// The overlay already shows these in its details pane; the app also shows
+    /// them in the command palette so a broken extension can be diagnosed
+    /// without hunting through the manager.
+    pub fn load_failures(&self) -> Vec<(PathBuf, String)> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.enabled)
+            .filter_map(|entry| {
+                entry
+                    .error
+                    .as_ref()
+                    .map(|error| (entry.path.clone(), error.clone()))
+            })
+            .collect()
+    }
+
     /// Builds fresh plugin hosts from the enabled entries.
     pub fn build_hosts(&self) -> (PluginHost, ScriptHost) {
         let mut plugins = PluginHost::new();
@@ -838,6 +856,21 @@ mod tests {
         assert_eq!(entry.keybindings[0].0, KeySpec::parse("alt+1").unwrap());
         assert!(entry.enabled);
         assert_eq!(manager.enabled_count(), 1);
+    }
+
+    #[test]
+    fn load_failures_surface_a_bad_ft_manifest() {
+        let dir = TempDir::new();
+        let package = dir.path().join("bad-ext");
+        fs::create_dir_all(&package).unwrap();
+        write(&package, "ft.toml", "[extension\nname = \"bad\"\n");
+        write(&package, "main.ft", "fn hello() {}\n");
+
+        let manager = PluginManager::discover(vec![dir.path().to_path_buf()], None);
+        let failures = manager.load_failures();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].0.ends_with("bad-ext"), "{:?}", failures[0].0);
+        assert!(failures[0].1.contains("ft.toml"), "{}", failures[0].1);
     }
 
     #[test]
