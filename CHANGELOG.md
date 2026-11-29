@@ -4,6 +4,13 @@ All notable changes to Fast Text are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-11-29
+
+### Fixed
+
+- **Command palette**: enabled `.ft` extensions and plugins that fail to load now appear as palette entries showing the extension path and the first manifest/script parse error, so a bad manifest can be distinguished from a broken script.
+- **CI**: fixed rustfmt/clippy failures, a TextWrite string-interpolation parse error in the `surround` plugin, a helper-name collision between `sort_tools` and `status_line`, an integer overflow in `uuid_tools`, and the bundled plugin registry count.
+
 ## [0.9.0] - 2026-11-27
 
 ### Added
