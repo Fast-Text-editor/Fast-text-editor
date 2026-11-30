@@ -4,6 +4,12 @@ All notable changes to Fast Text are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Game-engine scripting and shading languages**: hand-curated definitions for GDScript, Godot Shader, Luau, GML, Verse, UnrealScript, AngelScript, Squirrel, HLSL, ShaderLab, Yarn, Metal, Cg, CUDA, QuakeC, ZScript, ACS, and Ren'Py, with file-extension and name detection plus language-picker entries. The generated registry already covered Lua, Haxe, Ink, Wren, Teal, GLSL, WGSL, SourcePawn, OpenCL, and Odin.
+
 ## [0.9.1] - 2026-11-29
 
 ### Fixed

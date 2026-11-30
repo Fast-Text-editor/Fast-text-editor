@@ -110,6 +110,7 @@ fast-text/
 
 ### Language support & LSP
 - **340+ languages** via curated definitions plus a Helix-generated registry.
+- **Game-engine languages**: GDScript, Godot Shader, Luau, GML, Verse, UnrealScript, AngelScript, Squirrel, HLSL, ShaderLab, Yarn, Metal, Cg, CUDA, QuakeC, ZScript, ACS, and Ren'Py, plus Lua, Haxe, Ink, Wren, Teal, GLSL, WGSL, and SourcePawn from the generated registry.
 - **Built-in LSP client** for completion, hover, definition, formatting, code actions, rename, and symbols.
 - Missing-server hints show the exact install command; Fast Text never installs tools without consent. Disable with `FAST_TEXT_LSP=0`.
 
