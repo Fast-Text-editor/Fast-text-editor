@@ -59,14 +59,115 @@ fn looks_binary(bytes: &[u8]) -> bool {
 ///
 /// Matching is literal; `case_sensitive` chooses whether case matters. Results
 /// are ordered by path and then by line.
+///
+/// When `rg` (ripgrep) is available it is used, which respects `.gitignore`
+/// and is dramatically faster on real projects. The dependency-free walker
+/// below remains as a fallback for machines without ripgrep.
 pub fn find(root: &Path, query: &str, case_sensitive: bool) -> Vec<FileMatch> {
     if query.is_empty() {
         return Vec::new();
+    }
+    if let Some(hits) = find_with_ripgrep(root, query, case_sensitive) {
+        return hits;
     }
     let mut files = Vec::new();
     walk(root, 0, &mut files);
     files.sort();
     matches_in_files(&files, query, case_sensitive)
+}
+
+/// Runs `rg --json` and converts its match events into [`FileMatch`]es.
+///
+/// Returns `None` when ripgrep could not be spawned, so the caller can fall
+/// back to the built-in walker.
+fn find_with_ripgrep(root: &Path, query: &str, case_sensitive: bool) -> Option<Vec<FileMatch>> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let root = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(root)
+    };
+
+    let mut cmd = Command::new("rg");
+    cmd.arg("--json")
+        .arg("--no-messages")
+        .arg("--max-count")
+        .arg(MAX_PER_FILE.to_string())
+        .arg("--max-columns")
+        .arg("1000")
+        .arg("--max-filesize")
+        .arg(MAX_FILE_BYTES.to_string());
+    if case_sensitive {
+        cmd.arg("--case-sensitive");
+    } else {
+        cmd.arg("--ignore-case");
+    }
+    // Keep the same directory skips as the built-in walker even when the
+    // project has no .gitignore of its own.
+    for dir in SKIP_DIRS {
+        cmd.arg("--glob").arg(format!("!**/{dir}/**"));
+    }
+    cmd.arg("--").arg(query).arg(&root);
+
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let mut out = Vec::new();
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if event.get("type").and_then(|t| t.as_str()) != Some("match") {
+            continue;
+        }
+        let Some(data) = event.get("data") else {
+            continue;
+        };
+        let Some(path) = data
+            .get("path")
+            .and_then(|p| p.get("text"))
+            .and_then(|t| t.as_str())
+        else {
+            continue;
+        };
+        let Some(line_no) = data.get("line_number").and_then(|n| n.as_u64()) else {
+            continue;
+        };
+        let Some(text) = data
+            .get("lines")
+            .and_then(|l| l.get("text"))
+            .and_then(|t| t.as_str())
+        else {
+            continue;
+        };
+        let text = text.trim_end_matches(['\n', '\r']).to_string();
+        let byte_col = data
+            .get("submatches")
+            .and_then(|s| s.get(0))
+            .and_then(|m| m.get("start"))
+            .and_then(|s| s.as_u64())
+            .unwrap_or(0) as usize;
+        let col = text
+            .get(..byte_col)
+            .map_or_else(|| text.chars().count(), |head| head.chars().count());
+        out.push(FileMatch {
+            path: PathBuf::from(path),
+            line: line_no.saturating_sub(1) as usize,
+            col,
+            text,
+        });
+        if out.len() >= MAX_RESULTS {
+            let _ = child.kill();
+            break;
+        }
+    }
+    let _ = child.wait();
+    Some(out)
 }
 
 /// Collects candidate files under `dir`, honouring the skip rules.
@@ -231,6 +332,25 @@ mod tests {
         let hits = find(dir.path(), "needle", true);
         assert_eq!(hits[0].col, 12);
         assert_eq!(hits[0].text, "héllo wörld needle");
+    }
+
+    #[test]
+    fn ripgrep_honours_gitignore_when_available() {
+        let has_rg = std::process::Command::new("rg")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !has_rg {
+            return;
+        }
+        let dir = TempDir::new();
+        dir.write(".gitignore", "ignored.txt\n");
+        dir.write("ignored.txt", "needle\n");
+        dir.write("kept.txt", "needle\n");
+        let hits = find(dir.path(), "needle", true);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].path.ends_with("kept.txt"));
     }
 
     #[test]
