@@ -100,14 +100,51 @@ impl Editor {
         }
     }
 
-    /// Ensures highlight state is computed up to (and including) `line`.
+    const HIGHLIGHT_LOOKAHEAD: usize = 400;
+
+    /// True once highlight state for `line` is available.
+    pub fn highlight_ready(&self, line: usize) -> bool {
+        line < self.states.len()
+    }
+
+    /// Advance the highlight state toward `target`, computing at most `budget`
+    /// lines per call. Returns how many lines were processed.
+    pub fn step_highlight_to(&mut self, target: usize, budget: usize) -> usize {
+        self.sync_cache();
+        let lang = self.language.language();
+        let n_lines = self.doc.buffer().len_lines();
+        if n_lines == 0 {
+            return 0;
+        }
+        let target = target.min(n_lines.saturating_sub(1));
+        let mut stepped = 0usize;
+        while stepped < budget && self.states.len() <= target {
+            let i = self.states.len().saturating_sub(1);
+            if i >= n_lines {
+                break;
+            }
+            let mut state = self.states[i].clone();
+            let text = self.doc.buffer().line_str(i);
+            highlight_line(&lang, &text, &mut state);
+            self.states.push(state);
+            stepped += 1;
+        }
+        stepped
+    }
+
+    /// Ensures highlight state is computed up to (and including) `line`, with a small
+    /// lookahead cap per call to avoid stalling on very large files.
     fn ensure_states(&mut self, line: usize) {
         self.sync_cache();
         let lang = self.language.language();
         let n_lines = self.doc.buffer().len_lines();
         let target = line.min(n_lines.saturating_sub(1));
-        while self.states.len() <= target {
-            let i = self.states.len() - 1;
+        let cap = (self.states.len().saturating_sub(1) + Self::HIGHLIGHT_LOOKAHEAD).min(target);
+        while self.states.len() <= cap {
+            let i = self.states.len().saturating_sub(1);
+            if i >= n_lines {
+                break;
+            }
             let mut state = self.states[i].clone();
             let text = self.doc.buffer().line_str(i);
             highlight_line(&lang, &text, &mut state);
@@ -115,10 +152,14 @@ impl Editor {
         }
     }
 
-    /// Returns highlight spans for a single line.
+    /// Returns highlight spans for a single line. Lines whose state has not been
+    /// computed yet render unhighlighted rather than with a wrong carried state.
     pub fn highlights(&mut self, line: usize) -> Vec<HighlightSpan> {
         self.ensure_states(line);
-        let mut state = self.states[line.min(self.states.len() - 1)].clone();
+        if !self.highlight_ready(line) {
+            return Vec::new();
+        }
+        let mut state = self.states[line].clone();
         let lang = self.language.language();
         let text = self.doc.buffer().line_str(line);
         highlight_line(&lang, &text, &mut state)
@@ -1611,7 +1652,23 @@ impl App {
 
     /// How long the event loop may block before ticking again: short while an
     /// automation is playing, otherwise the idle poll interval.
+    /// The last line the viewport needs highlights for, with a little context.
+    fn highlight_target(&self) -> usize {
+        let rows = self.terminal_size.1 as usize;
+        self.editors
+            .get(self.active)
+            .map(|ed| ed.scroll_line + rows + 8)
+            .unwrap_or(0)
+    }
+
     pub fn poll_timeout(&self) -> Duration {
+        // While highlighting is still catching up, poll briefly so the event
+        // loop keeps stepping instead of sleeping on a long timeout.
+        if let Some(ed) = self.editors.get(self.active) {
+            if !ed.highlight_ready(self.highlight_target()) {
+                return Duration::from_millis(5);
+            }
+        }
         match self.pending.front() {
             Some((at, _)) => {
                 let remaining = at.saturating_duration_since(Instant::now());
@@ -2579,6 +2636,12 @@ impl App {
         self.poll_update_events();
         self.poll_lsp_install_events();
         self.run_pending();
+        // Keep highlighting ahead of the viewport without ever blocking a
+        // frame: process a bounded number of lines per tick.
+        let target = self.highlight_target();
+        if let Some(ed) = self.editors.get_mut(self.active) {
+            ed.step_highlight_to(target, 4000);
+        }
         if !self.lsp.is_enabled() {
             return;
         }
@@ -5607,6 +5670,32 @@ mod tests {
             doc.insert_str(text);
         }
         doc.set_cursor(0);
+    }
+
+    #[test]
+    fn highlighting_steps_in_bounded_chunks() {
+        let mut app = empty_app();
+        let text = (0..10_000)
+            .map(|i| format!("fn f{i}() {{}}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        set_text(&mut app, &text);
+
+        let ed = app.editor_mut();
+        assert!(!ed.highlight_ready(5_000), "far lines start uncomputed");
+
+        let stepped = ed.step_highlight_to(9_000, 500);
+        assert_eq!(stepped, 500, "a single step is bounded");
+        assert!(!ed.highlight_ready(9_000));
+
+        // A line whose carried state is unknown renders unhighlighted rather
+        // than with the wrong state.
+        assert!(ed.highlights(9_000).is_empty());
+
+        for _ in 0..40 {
+            ed.step_highlight_to(9_000, 500);
+        }
+        assert!(ed.highlight_ready(9_000), "bounded steps converge");
     }
 
     fn add_demo_plugin(app: &mut App) {
