@@ -25,6 +25,7 @@
 - **Batteries Included, Zero Config:** Built-in LSP auto-detection, 340+ languages, an embedded PTY terminal (`Alt+C`), and 26 ready-to-use plugins.
 - **Programmable Automations (TextWrite):** Script edits, custom themes, and timed UI automations in a clean, built-in language (or Rhai).
 - **Optional Vim Layer (`Alt+V`):** Switch seamlessly between modern editor shortcuts and Vim modal editing.
+- **Indentation Folds & Session Restore:** Collapse blocks with `Alt+Z`; tabs, split layout, cursors, scroll, and folds reopen where you left them when `ft` starts with no file arguments.
 
 ## Quick start
 

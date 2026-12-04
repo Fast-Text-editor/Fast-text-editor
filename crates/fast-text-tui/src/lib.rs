@@ -13,6 +13,7 @@ pub mod lsp;
 pub mod picker;
 pub mod plugin_manager;
 pub mod registry;
+pub mod session;
 pub mod sidebar;
 pub mod spell;
 pub mod terminal;
@@ -380,7 +381,12 @@ fn event_loop(
 ) -> std::io::Result<()> {
     // `--config` wins; otherwise the usual XDG location.
     let config = Config::load_from(config_path.or_else(Config::path));
+    let explicit_files = !files.is_empty();
     let mut app = App::with_config_and_layout(files, config, split);
+    // `ft` with no arguments reopens the last workspace; explicit files win.
+    if !explicit_files {
+        app.restore_session_from_disk();
+    }
     if let Ok(size) = terminal.size() {
         app.set_terminal_size(size.width, size.height);
     }
@@ -400,6 +406,7 @@ fn event_loop(
         }
 
         if app.should_quit {
+            app.save_session();
             break;
         }
 

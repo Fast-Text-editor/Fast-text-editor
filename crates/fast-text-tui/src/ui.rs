@@ -693,20 +693,32 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
     let rows = area.height as usize;
 
     // --- Scrolling: keep the cursor visible -----------------------------
-    let (cursor_line, cursor_col) = {
-        let p = app.editor().doc.cursor_position();
-        (p.line, p.col)
-    };
-    let cursor_line_text = app.editor().doc.buffer().line_str(cursor_line);
-    let cursor_display = display_col(&cursor_line_text, cursor_col);
-
-    {
+    let (cursor_line, cursor_display) = {
         let ed = app.editor_mut();
+        // A jump (goto line, search, restore) can leave the caret inside a
+        // collapsed block; bring it back to the fold header before scrolling.
+        if !ed.doc.has_selection() {
+            ed.clamp_cursor_to_visible();
+        }
+        let pos = ed.doc.cursor_position();
+        let cursor_line = pos.line;
+        let cursor_display = {
+            let text = ed.doc.buffer().line_str(cursor_line);
+            display_col(&text, pos.col)
+        };
         if !ed.free_scroll {
             if cursor_line < ed.scroll_line {
                 ed.scroll_line = cursor_line;
-            } else if cursor_line >= ed.scroll_line + rows {
-                ed.scroll_line = cursor_line + 1 - rows;
+            } else {
+                // Folded lines do not consume a screen row, so measure in
+                // visible lines rather than raw document lines.
+                let visible = ed.visible_lines_between(ed.scroll_line, cursor_line + 1);
+                if visible > rows {
+                    ed.scroll_line = ed.scroll_top_for(cursor_line, rows);
+                }
+            }
+            if ed.is_hidden(ed.scroll_line) {
+                ed.scroll_line = ed.next_visible_line(ed.scroll_line);
             }
             if cursor_display < ed.scroll_col {
                 ed.scroll_col = cursor_display;
@@ -714,7 +726,8 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
                 ed.scroll_col = cursor_display + 1 - text_width;
             }
         }
-    }
+        (cursor_line, cursor_display)
+    };
 
     let top = app.editor().scroll_line;
     let scroll_col = app.editor().scroll_col;
@@ -754,7 +767,7 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
     // mapping for mouse clicks in each pane).
     let mut cursor_screen: Option<u16> = None;
     let mut screen_row = 0usize;
-    let mut line_idx = top;
+    let mut line_idx = app.editor().next_visible_line(top);
     while screen_row < rows {
         if line_idx >= app.editor().doc.buffer().len_lines() {
             break;
@@ -830,6 +843,25 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
             Style::default().fg(app.theme.gutter).bg(row_bg)
         };
         frame.buffer_mut().set_string(area.x + 1, y, num, num_style);
+
+        // Fold indicator in the trailing gutter column: ▸ when collapsed,
+        // ▾ when the block could be folded.
+        let fold_glyph = if app.editor().is_fold_start(line_idx) {
+            Some('▸')
+        } else if app.editor().is_foldable(line_idx) {
+            Some('▾')
+        } else {
+            None
+        };
+        if let Some(glyph) = fold_glyph {
+            let mut buf = [0u8; 4];
+            frame.buffer_mut().set_string(
+                area.x + gw - 1,
+                y,
+                glyph.encode_utf8(&mut buf),
+                Style::default().fg(app.theme.gutter).bg(row_bg),
+            );
+        }
 
         // Line text + highlights.
         let text = app.editor().doc.buffer().line_str(line_idx);
@@ -940,7 +972,7 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
                 }
             }
         }
-        line_idx += 1;
+        line_idx = app.editor().next_visible_line(line_idx + 1);
     }
     if focused && !app.sidebar.focused() {
         if let Some(y) = cursor_screen {
@@ -1250,6 +1282,7 @@ fn draw_help(app: &App, frame: &mut Frame, area: Rect) {
         Line::from(" Alt+V  Vim layer  ·  Alt+: / :  Command bar (:w :q :theme…)"),
         Line::from(" Shift+Arrows  Select  Alt+←/→  Word move"),
         Line::from(" Alt+↑/↓  Move line   Alt+Shift+↑/↓  Add cursors"),
+        Line::from(" Alt+Z  Fold   Alt+Shift+Z  Fold all   Alt+Shift+X  Unfold all"),
         Line::from(" Ctrl+D  Select next occurrence"),
         Line::from(" Ctrl+/  Comment   Shift+Ctrl+D  Duplicate line"),
         Line::from(" Shift+Ctrl+K  Delete line  Alt+O  Symbols"),
@@ -2331,6 +2364,27 @@ mod tests {
         );
         assert!(app.editor_hits.iter().any(|hit| hit.editor == 0));
         assert!(app.editor_hits.iter().any(|hit| hit.editor == 1));
+    }
+
+    #[test]
+    fn folding_hides_lines_and_shows_a_marker() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = App::new(vec![]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        app.editor_mut()
+            .doc
+            .insert_str("outer\n    hidden-line\nlast-line");
+        app.editor_mut().doc.set_cursor(0);
+        app.editor_mut().toggle_fold();
+        let out = render(&mut app, 80, 24);
+        assert!(out.contains("outer"), "output was:\n{out}");
+        assert!(
+            !out.contains("hidden-line"),
+            "folded line leaked through:\n{out}"
+        );
+        assert!(out.contains("last-line"), "output was:\n{out}");
+        assert!(out.contains("▸"), "missing fold marker:\n{out}");
     }
 
     #[test]

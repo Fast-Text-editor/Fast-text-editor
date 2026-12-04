@@ -29,6 +29,8 @@ Fast Text uses one shared keymap across the terminal, desktop, and web frontends
 | `Alt+Shift+↑` / `Alt+Shift+↓` | Add cursor above / below | `F6` / `F7` | Record / replay macro |
 | `Alt+U` | Check for updates | `Alt+C` | Terminal panel |
 | `Alt+V` | Toggle Vim layer | `Ctrl+←/↑` `Ctrl+→/↓` | Previous / next split pane |
+| `Alt+Z` | Toggle fold at caret | `Alt+Shift+Z` | Fold all blocks |
+| `Alt+Shift+X` | Unfold all blocks | | |
 
 A few chords are terminal-dependent (`Ctrl+Shift+<letter>`, `Ctrl+.`). Every action
 also has a palette entry and a `[keys]` id, so you can rebind it.

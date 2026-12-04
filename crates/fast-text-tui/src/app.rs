@@ -41,6 +41,9 @@ pub struct Editor {
     states: Vec<LineState>,
     /// Buffer revision the cache was built for.
     cached_rev: u64,
+    /// Collapsed indentation ranges. Each `(start, end)` hides the lines
+    /// `start + 1 ..= end` while keeping `start` (the fold header) visible.
+    pub(crate) folded: Vec<(usize, usize)>,
 }
 
 impl Editor {
@@ -53,6 +56,7 @@ impl Editor {
             free_scroll: false,
             states: vec![LineState::default()],
             cached_rev: u64::MAX,
+            folded: Vec::new(),
         }
     }
 
@@ -97,6 +101,167 @@ impl Editor {
         if rev != self.cached_rev {
             self.states.truncate(1);
             self.cached_rev = rev;
+            // Edits can move or delete folded regions; drop any that no longer
+            // point at real lines rather than risking an out-of-range render.
+            let n = self.doc.buffer().len_lines();
+            self.folded
+                .retain(|(start, end)| *start < n && *end < n && end > start);
+        }
+    }
+
+    /// Leading whitespace width (tabs count as one column) for fold detection.
+    fn indent_of(line: &str) -> usize {
+        line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
+    }
+
+    /// Whether `line` is the header of an active fold.
+    pub fn is_fold_start(&self, line: usize) -> bool {
+        self.folded.iter().any(|(start, _)| *start == line)
+    }
+
+    /// Whether `line` is hidden inside some fold.
+    pub fn is_hidden(&self, line: usize) -> bool {
+        self.folded
+            .iter()
+            .any(|(start, end)| line > *start && line <= *end)
+    }
+
+    /// The fold hiding `line`, if any.
+    pub fn fold_containing(&self, line: usize) -> Option<(usize, usize)> {
+        self.folded
+            .iter()
+            .copied()
+            .find(|(start, end)| line > *start && line <= *end)
+    }
+
+    /// The next visible line at or after `line` (or the line count when past
+    /// the end).
+    pub fn next_visible_line(&self, line: usize) -> usize {
+        let n = self.doc.buffer().len_lines();
+        let mut line = line;
+        while line < n && self.is_hidden(line) {
+            line += 1;
+        }
+        line
+    }
+
+    /// Number of visible lines in `[from, to)` (`to` exclusive). Folds are few,
+    /// so walking line by line stays cheap even with large hidden blocks.
+    pub fn visible_lines_between(&self, from: usize, to: usize) -> usize {
+        let mut count = 0;
+        let mut line = self.next_visible_line(from);
+        while line < to {
+            count += 1;
+            line = self.next_visible_line(line + 1);
+        }
+        count
+    }
+
+    /// The topmost line that keeps `target` on the last of `rows` visible rows.
+    pub fn scroll_top_for(&self, target: usize, rows: usize) -> usize {
+        let mut top = target;
+        let mut count = 1;
+        while top > 0 && count < rows {
+            top -= 1;
+            if !self.is_hidden(top) {
+                count += 1;
+            }
+        }
+        self.next_visible_line(top)
+    }
+
+    /// Whether `line` begins an indented block that can be folded.
+    pub fn is_foldable(&self, line: usize) -> bool {
+        let n = self.doc.buffer().len_lines();
+        let base = Self::indent_of(&self.doc.buffer().line_str(line));
+        let mut l = line + 1;
+        // Bounded so a per-frame indicator on every visible row stays cheap.
+        let limit = (line + 512).min(n);
+        while l < limit {
+            let text = self.doc.buffer().line_str(l);
+            if text.trim().is_empty() {
+                l += 1;
+                continue;
+            }
+            return Self::indent_of(&text) > base;
+        }
+        false
+    }
+
+    /// The indentation range that `line` would fold, if it has one.
+    pub fn fold_range_at(&self, line: usize) -> Option<(usize, usize)> {
+        let n = self.doc.buffer().len_lines();
+        if line + 1 >= n {
+            return None;
+        }
+        let base = Self::indent_of(&self.doc.buffer().line_str(line));
+        let mut end = line;
+        let mut l = line + 1;
+        while l < n {
+            let text = self.doc.buffer().line_str(l);
+            if text.trim().is_empty() {
+                l += 1;
+                continue;
+            }
+            if Self::indent_of(&text) <= base {
+                break;
+            }
+            end = l;
+            l += 1;
+        }
+        (end > line).then_some((line, end))
+    }
+
+    /// Collapses the block at the caret, or expands it when already folded.
+    pub fn toggle_fold(&mut self) {
+        let line = self.doc.cursor_position().line;
+        if self.is_fold_start(line) {
+            self.folded.retain(|(start, _)| *start != line);
+            return;
+        }
+        if let Some(range) = self.fold_range_at(line) {
+            self.folded.push(range);
+            self.folded.sort_unstable();
+        }
+    }
+
+    /// Folds every top-level indented block.
+    pub fn fold_all(&mut self) {
+        self.folded.clear();
+        let n = self.doc.buffer().len_lines();
+        let mut line = 0;
+        while line < n {
+            if let Some((start, end)) = self.fold_range_at(line) {
+                self.folded.push((start, end));
+                line = end + 1;
+            } else {
+                line += 1;
+            }
+        }
+        self.clamp_cursor_to_visible();
+    }
+
+    /// Expands every fold.
+    pub fn unfold_all(&mut self) {
+        self.folded.clear();
+    }
+
+    /// Replaces the fold set from a saved session, dropping invalid ranges.
+    pub fn restore_folds(&mut self, folds: Vec<(usize, usize)>) {
+        let n = self.doc.buffer().len_lines();
+        self.folded = folds
+            .into_iter()
+            .filter(|(start, end)| *start < n && *end < n && end > start)
+            .collect();
+        self.clamp_cursor_to_visible();
+    }
+
+    /// Moves the caret out of a hidden region to the fold header.
+    pub fn clamp_cursor_to_visible(&mut self) {
+        let line = self.doc.cursor_position().line;
+        if let Some((start, _)) = self.fold_containing(line) {
+            let at = self.doc.index_of(Position::new(start, 0));
+            self.doc.set_cursor(at);
         }
     }
 
@@ -349,6 +514,9 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "Git: Diff file",
     "Toggle focus mode",
     "Toggle spell check",
+    "Toggle fold",
+    "Fold all",
+    "Unfold all",
 ];
 
 /// The optional Vim editing layer.
@@ -1059,6 +1227,98 @@ impl App {
         }
         app.run_buffer_hooks("on_buffer_open");
         app
+    }
+
+    /// Snapshots the open tabs, pane layout, cursors and scroll positions.
+    pub fn snapshot_session(&self) -> crate::session::Session {
+        use crate::session::{EditorSession, PaneNode, Session};
+        let editors = self
+            .editors
+            .iter()
+            .map(|ed| {
+                let path = ed.doc.path().map(|p| p.to_path_buf());
+                let text = ed.doc.text();
+                let untitled_text =
+                    if path.is_none() && text.len() <= crate::session::MAX_INLINE_BYTES {
+                        Some(text)
+                    } else {
+                        None
+                    };
+                EditorSession {
+                    path,
+                    untitled_text,
+                    cursor: ed.doc.cursor(),
+                    scroll_line: ed.scroll_line,
+                    scroll_col: ed.scroll_col,
+                    folded: ed.folded.clone(),
+                }
+            })
+            .collect();
+        Session {
+            version: crate::session::VERSION,
+            root: Some(self.sidebar.root().to_path_buf()),
+            active: self.active.min(self.editors.len().saturating_sub(1)),
+            panes: PaneNode::from_layout(&self.panes),
+            editors,
+        }
+    }
+
+    /// Writes the current session beside the config. Failures are ignored: a
+    /// read-only home directory must not stop the editor from exiting.
+    pub fn save_session(&self) {
+        if let Some(path) = crate::session::path() {
+            let _ = crate::session::save(&path, &self.snapshot_session());
+        }
+    }
+
+    /// Replaces the open buffers and layout with a saved session. Returns false
+    /// when the session is unusable (empty, or references missing editors).
+    pub fn restore_session(&mut self, session: &crate::session::Session) -> bool {
+        let Some(panes) = session.panes.to_layout() else {
+            return false;
+        };
+        let mut editors = Vec::new();
+        for saved in &session.editors {
+            let editor = match &saved.path {
+                Some(path) => Editor::open_or_new(path.clone()).ok(),
+                None => saved
+                    .untitled_text
+                    .as_ref()
+                    .map(|text| Editor::from_text(text, LanguageId::Plain)),
+            };
+            let Some(mut ed) = editor else {
+                continue;
+            };
+            let max = ed.doc.buffer().len_chars();
+            ed.doc.set_cursor(saved.cursor.min(max));
+            ed.scroll_line = saved.scroll_line;
+            ed.scroll_col = saved.scroll_col;
+            ed.restore_folds(saved.folded.clone());
+            editors.push(ed);
+        }
+        if editors.is_empty() || panes.leaves().iter().any(|i| *i >= editors.len()) {
+            return false;
+        }
+        self.editors = editors;
+        self.panes = panes;
+        self.active = session.active.min(self.editors.len() - 1);
+        if let Some(root) = &session.root {
+            if root.is_dir() {
+                self.sidebar.set_root(root.clone());
+            }
+        }
+        true
+    }
+
+    /// Loads `session.json` and restores it, if present.
+    pub fn restore_session_from_disk(&mut self) -> bool {
+        let Some(path) = crate::session::path() else {
+            return false;
+        };
+        let Some(session) = crate::session::load(&path) else {
+            return false;
+        };
+        self.restore_session(&session)
     }
 
     fn base(files: Vec<PathBuf>, lsp: bool, split: bool) -> Self {
@@ -1924,6 +2184,18 @@ impl App {
             }
             "Toggle spell check" => {
                 self.toggle_spell_check();
+                true
+            }
+            "Toggle fold" => {
+                self.toggle_fold();
+                true
+            }
+            "Fold all" => {
+                self.fold_all();
+                true
+            }
+            "Unfold all" => {
+                self.unfold_all();
                 true
             }
             _ => {
@@ -3234,6 +3506,64 @@ impl App {
         self.spell_check = !self.spell_check;
         let state = if self.spell_check { "on" } else { "off" };
         self.set_message(format!("Spell check {state}"));
+    }
+
+    // --- Code folding ------------------------------------------------------
+
+    /// Toggles the fold at the caret (`Alt+Z`).
+    fn toggle_fold(&mut self) {
+        let ed = self.editor_mut();
+        let before = ed.is_fold_start(ed.doc.cursor_position().line);
+        ed.toggle_fold();
+        let state = if before { "Unfolded" } else { "Folded" };
+        self.set_message(state);
+    }
+
+    /// Folds every top-level block (`Alt+Shift+Z`).
+    fn fold_all(&mut self) {
+        self.editor_mut().fold_all();
+        self.set_message("Folded all blocks");
+    }
+
+    /// Expands every fold (`Alt+Shift+X`).
+    fn unfold_all(&mut self) {
+        self.editor_mut().unfold_all();
+        self.set_message("Unfolded all blocks");
+    }
+
+    /// Keeps vertical caret motion from landing inside a collapsed fold.
+    fn fold_adjust_vertical(&mut self, down: bool, extend: bool) {
+        let ed = self.editor_mut();
+        if extend {
+            // Selections can legitimately end anywhere; step until the moving
+            // end reaches a visible line.
+            let n = ed.doc.buffer().len_lines().max(1);
+            for _ in 0..n {
+                if !ed.is_hidden(ed.doc.cursor_position().line) {
+                    break;
+                }
+                if down {
+                    ed.doc.move_down(true);
+                } else {
+                    ed.doc.move_up(true);
+                }
+            }
+            return;
+        }
+        let pos = ed.doc.cursor_position();
+        if !ed.is_hidden(pos.line) {
+            return;
+        }
+        let target = if down {
+            ed.next_visible_line(pos.line)
+        } else {
+            ed.fold_containing(pos.line)
+                .map(|(start, _)| start)
+                .unwrap_or(pos.line)
+        };
+        let col = pos.col.min(ed.doc.buffer().line_len_chars(target));
+        let at = ed.doc.index_of(Position::new(target, col));
+        ed.doc.set_cursor(at);
     }
 
     /// Re-runs the search and refreshes the open picker.
@@ -5095,6 +5425,9 @@ impl App {
             }
             KeyCode::Char('o') if alt => self.show_document_symbols(),
             KeyCode::Char('n') if alt => self.open_rename_prompt(),
+            KeyCode::Char('z') if alt => self.toggle_fold(),
+            KeyCode::Char('Z') if alt => self.fold_all(),
+            KeyCode::Char('X') if alt => self.unfold_all(),
             KeyCode::Up if alt && shift => self.editor_mut().doc.add_caret_above(),
             KeyCode::Down if alt && shift => self.editor_mut().doc.add_caret_below(),
             KeyCode::Up if alt => self.move_line_up(),
@@ -5103,8 +5436,14 @@ impl App {
             KeyCode::Right if alt => self.editor_mut().doc.move_word_forward(shift),
             KeyCode::Left => self.editor_mut().doc.move_left(shift),
             KeyCode::Right => self.editor_mut().doc.move_right(shift),
-            KeyCode::Up => self.editor_mut().doc.move_up(shift),
-            KeyCode::Down => self.editor_mut().doc.move_down(shift),
+            KeyCode::Up => {
+                self.editor_mut().doc.move_up(shift);
+                self.fold_adjust_vertical(false, shift);
+            }
+            KeyCode::Down => {
+                self.editor_mut().doc.move_down(shift);
+                self.fold_adjust_vertical(true, shift);
+            }
             KeyCode::Home => self.editor_mut().doc.move_line_start(shift),
             KeyCode::End => self.editor_mut().doc.move_line_end(shift),
             KeyCode::PageUp => {
@@ -5112,12 +5451,14 @@ impl App {
                 for _ in 0..rows {
                     self.editor_mut().doc.move_up(shift);
                 }
+                self.fold_adjust_vertical(false, shift);
             }
             KeyCode::PageDown => {
                 let rows = self.viewport_rows.max(1) as usize;
                 for _ in 0..rows {
                     self.editor_mut().doc.move_down(shift);
                 }
+                self.fold_adjust_vertical(true, shift);
             }
             KeyCode::Enter => self.newline_auto_indent(),
             KeyCode::Tab => self.editor_mut().doc.insert_char('\t'),
@@ -5696,6 +6037,103 @@ mod tests {
             ed.step_highlight_to(9_000, 500);
         }
         assert!(ed.highlight_ready(9_000), "bounded steps converge");
+    }
+
+    #[test]
+    fn session_round_trips_tabs_layout_and_cursor() {
+        let dir = std::env::temp_dir().join(format!("ft-session-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.rs");
+        let b = dir.join("b.rs");
+        std::fs::write(&a, "fn main() {}\n").unwrap();
+        std::fs::write(&b, "let x = 1;\n").unwrap();
+
+        let mut app =
+            App::with_config_and_layout(vec![a.clone(), b.clone()], Config::default(), true);
+        app.active = 1;
+        app.editor_mut().doc.set_cursor(4);
+        app.editor_mut().scroll_line = 0;
+        let session = app.snapshot_session();
+        assert_eq!(session.editors.len(), 2);
+        assert_eq!(session.panes.leaves(), vec![0, 1]);
+
+        let mut restored = App::new(vec![]);
+        assert!(restored.restore_session(&session));
+        assert_eq!(restored.editors.len(), 2);
+        assert_eq!(restored.active, 1);
+        assert_eq!(restored.editors[1].doc.cursor(), 4);
+        assert_eq!(restored.editors[1].doc.path(), Some(b.as_path()));
+        assert_eq!(restored.panes.leaves(), vec![0, 1]);
+        assert_eq!(restored.sidebar.root(), dir.as_path());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_keeps_untitled_scratch_buffers() {
+        let mut app = empty_app();
+        set_text(&mut app, "scratch text");
+        app.editor_mut().doc.set_cursor(3);
+        let session = app.snapshot_session();
+        assert_eq!(session.editors[0].path, None);
+        assert_eq!(
+            session.editors[0].untitled_text.as_deref(),
+            Some("scratch text")
+        );
+
+        let mut restored = App::new(vec![]);
+        assert!(restored.restore_session(&session));
+        assert_eq!(restored.editor().doc.text(), "scratch text");
+        assert_eq!(restored.editor().doc.cursor(), 3);
+    }
+
+    #[test]
+    fn folding_hides_indented_block() {
+        let mut app = empty_app();
+        set_text(
+            &mut app,
+            "fn main() {\n    let x = 1;\n    let y = 2;\n}\nafter\n",
+        );
+        let ed = app.editor_mut();
+        assert!(ed.is_foldable(0));
+        assert_eq!(ed.fold_range_at(0), Some((0, 2)));
+        ed.toggle_fold();
+        assert!(ed.is_fold_start(0));
+        assert!(ed.is_hidden(1));
+        assert!(ed.is_hidden(2));
+        assert!(!ed.is_hidden(3));
+        assert_eq!(ed.next_visible_line(1), 3);
+        assert_eq!(ed.visible_lines_between(0, 5), 3);
+        ed.unfold_all();
+        assert!(!ed.is_hidden(1));
+    }
+
+    #[test]
+    fn fold_aware_vertical_motion_skips_hidden_lines() {
+        let mut app = empty_app();
+        set_text(&mut app, "a\n    b\n    c\nd\ne\n");
+        app.editor_mut().toggle_fold();
+        assert!(app.editor().is_hidden(1));
+
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.editor().doc.cursor_position().line, 3);
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.editor().doc.cursor_position().line, 0);
+    }
+
+    #[test]
+    fn fold_all_and_unfold_all() {
+        let mut app = empty_app();
+        set_text(&mut app, "a\n    b\nc\n    d\ne\n");
+        app.fold_all();
+        assert!(app.editor().is_hidden(1));
+        assert!(app.editor().is_hidden(3));
+        assert!(!app.editor().is_hidden(2));
+        assert!(!app.editor().is_hidden(4));
+        app.unfold_all();
+        assert!(!app.editor().is_hidden(1));
+        assert!(!app.editor().is_hidden(3));
     }
 
     fn add_demo_plugin(app: &mut App) {
