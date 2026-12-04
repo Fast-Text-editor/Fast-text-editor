@@ -967,6 +967,52 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Reads the git index (staged) version of `path` for the diff view.
+///
+/// Returns the old text plus an optional note. An untracked file yields an
+/// empty baseline (everything shows as added); a missing repository is an
+/// error so the diff popup is not opened against a meaningless baseline.
+fn git_baseline(path: &Path) -> Result<(String, Option<String>), String> {
+    use std::process::Command;
+
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let out = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("git unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err("not inside a git repository".to_string());
+    }
+    let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let rel = path
+        .strip_prefix(&root)
+        .map_err(|_| "file is outside the git repository".to_string())?;
+    let rel = rel.to_string_lossy().replace('\\', "/");
+
+    let tracked = Command::new("git")
+        .args(["ls-files", "--error-unmatch", "--", &rel])
+        .current_dir(&root)
+        .output()
+        .map_err(|e| format!("git unavailable: {e}"))?;
+    if !tracked.status.success() {
+        return Ok((String::new(), Some("new file (untracked)".to_string())));
+    }
+
+    let out = Command::new("git")
+        .args(["show", &format!(":{rel}")])
+        .current_dir(&root)
+        .output()
+        .map_err(|e| format!("git show failed: {e}"))?;
+    if !out.status.success() {
+        return Ok((String::new(), Some("no indexed baseline".to_string())));
+    }
+    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), None))
+}
+
 /// The application: a set of editors, UI state, and input handling.
 pub struct App {
     pub editors: Vec<Editor>,
@@ -1076,6 +1122,8 @@ pub struct App {
     pub picker: Picker,
     /// Git branch/diff markers for the current workspace.
     pub git: crate::git::GitInfo,
+    /// The open in-editor diff popup, if any.
+    pub diff: Option<crate::diff::DiffView>,
     /// Hides nonessential panels for distraction-free writing.
     pub focus_mode: bool,
     /// Underlines typos in prose/comments.
@@ -1438,6 +1486,7 @@ impl App {
             find_case_sensitive: false,
             find_results: Vec::new(),
             git: crate::git::GitInfo::default(),
+            diff: None,
             focus_mode: false,
             spell_check: false,
             recording: None,
@@ -3456,39 +3505,79 @@ impl App {
             self.set_error("Buffer has no file");
             return;
         };
-        let cwd = path.parent().unwrap_or(self.sidebar.root()).to_path_buf();
-        let name = path
+        let new_text = self.editor().doc.text();
+        let (old_text, note) = match git_baseline(&path) {
+            Ok(pair) => pair,
+            Err(reason) => {
+                self.set_error(reason);
+                return;
+            }
+        };
+        let rows = crate::diff::diff_rows(&old_text, &new_text);
+        let added = rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.tag,
+                    crate::diff::LineTag::Added | crate::diff::LineTag::Modified
+                )
+            })
+            .count();
+        let removed = rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.tag,
+                    crate::diff::LineTag::Removed | crate::diff::LineTag::Modified
+                )
+            })
+            .count();
+        let title = path
             .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        match std::process::Command::new("git")
-            .args(["diff", "--no-color", "--", &name])
-            .current_dir(&cwd)
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                self.console_visible = true;
-                self.console_output
-                    .push(format!("── git diff -- {} ──", name));
-                if text.trim().is_empty() {
-                    self.console_output.push("(no changes)".to_string());
-                } else {
-                    self.console_output
-                        .extend(text.lines().map(|l| l.to_string()));
-                }
-                self.set_message("Git diff");
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.diff = Some(crate::diff::DiffView {
+            path,
+            title,
+            rows,
+            mode: crate::diff::DiffMode::Unified,
+            ratio: 0.5,
+            scroll: 0,
+            added,
+            removed,
+            note,
+        });
+    }
+
+    /// Handles keys while the diff popup is open.
+    fn handle_diff_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(view) = self.diff.as_mut() else {
+            return true;
+        };
+        let page = self.viewport_rows.max(1) as usize;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.diff = None;
             }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                self.set_error(if err.is_empty() {
-                    "git diff failed".to_string()
-                } else {
-                    err
-                });
-            }
-            Err(e) => self.set_error(format!("git diff failed: {e}")),
+            KeyCode::Tab => view.mode = view.mode.toggled(),
+            KeyCode::Char('[') => view.ratio = (view.ratio - 0.05).max(0.2),
+            KeyCode::Char(']') => view.ratio = (view.ratio + 0.05).min(0.8),
+            KeyCode::Up | KeyCode::Char('k') => view.scroll = view.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => view.scroll = view.scroll.saturating_add(1),
+            KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(page),
+            KeyCode::PageDown => view.scroll = view.scroll.saturating_add(page),
+            KeyCode::Home => view.scroll = 0,
+            KeyCode::End => view.scroll = view.rows.len(),
+            KeyCode::Left if ctrl => view.ratio = (view.ratio - 0.05).max(0.2),
+            KeyCode::Right if ctrl => view.ratio = (view.ratio + 0.05).min(0.8),
+            _ => {}
         }
+        let visible = self.viewport_rows.max(1) as usize;
+        if let Some(view) = self.diff.as_mut() {
+            view.clamp_scroll(visible);
+        }
+        true
     }
 
     fn toggle_focus_mode(&mut self) {
@@ -4820,6 +4909,9 @@ impl App {
         if self.lsp_install.is_dialog_open() {
             return self.handle_lsp_install_key(key);
         }
+        if self.diff.is_some() {
+            return self.handle_diff_key(key);
+        }
         if self.show_help {
             self.show_help = false;
             return true;
@@ -6134,6 +6226,88 @@ mod tests {
         app.unfold_all();
         assert!(!app.editor().is_hidden(1));
         assert!(!app.editor().is_hidden(3));
+    }
+
+    #[test]
+    fn diff_keys_toggle_scroll_and_close() {
+        use crate::diff::{DiffMode, DiffRow, DiffView, LineTag};
+        let mut app = empty_app();
+        app.diff = Some(DiffView {
+            path: PathBuf::from("/tmp/a.rs"),
+            title: "a.rs".into(),
+            rows: vec![DiffRow {
+                tag: LineTag::Context,
+                left: Some((1, "a".into())),
+                right: Some((1, "a".into())),
+            }],
+            mode: DiffMode::Unified,
+            ratio: 0.5,
+            scroll: 0,
+            added: 0,
+            removed: 0,
+            note: None,
+        });
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.diff.as_ref().unwrap().mode, DiffMode::SideBySide);
+        app.handle_key(key(KeyCode::Char(']')));
+        assert!(app.diff.as_ref().unwrap().ratio > 0.5);
+        app.handle_key(key(KeyCode::Char('[')));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.diff.is_none());
+    }
+
+    #[test]
+    fn git_baseline_reads_the_indexed_version() {
+        let has_git = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !has_git {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ft-diff-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "old line\n").unwrap();
+        assert!(git(&["add", "a.txt"]).status.success());
+        let commit = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                "x",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(commit.status.success());
+
+        std::fs::write(&file, "new line\n").unwrap();
+        let (old, note) = git_baseline(&file).unwrap();
+        assert_eq!(old, "old line\n");
+        assert!(note.is_none());
+
+        let untracked = dir.join("b.txt");
+        std::fs::write(&untracked, "fresh\n").unwrap();
+        let (old, note) = git_baseline(&untracked).unwrap();
+        assert!(old.is_empty());
+        assert!(note.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn add_demo_plugin(app: &mut App) {

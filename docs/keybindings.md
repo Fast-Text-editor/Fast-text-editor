@@ -42,6 +42,7 @@ also has a palette entry and a `[keys]` id, so you can rebind it.
 - Mouse editing works in the text area: click to place the caret, drag or `Shift`-click to select, and scroll with the wheel.
 - `Ctrl+D` adds the next occurrence of the word/selection as another caret.
 - `Alt+Shift+↑/↓` add a cursor above/below; typing edits every caret as a single undo step.
+- `Git: Diff file` (palette, or bind the `git_diff` command id) opens a diff popup against the git index — unsaved edits included. `Tab` switches unified/side-by-side, `[` `]` resize the divider, `j`/`k` scroll and `q`/`Esc` closes.
 
 ## Rebinding keys
 

@@ -7,6 +7,7 @@
 pub mod app;
 pub mod catalog;
 pub mod config;
+pub mod diff;
 pub mod find_in_files;
 pub mod git;
 pub mod lsp;

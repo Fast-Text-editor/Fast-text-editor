@@ -123,6 +123,10 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         draw_picker(app, frame, area);
     }
 
+    if app.diff.is_some() {
+        draw_diff(app, frame, area);
+    }
+
     if app.show_help {
         draw_help(app, frame, area);
     }
@@ -146,6 +150,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     // command prompt win over the panel.
     if let Some(console_area) = console_area {
         let modal_open = app.picker.is_open()
+            || app.diff.is_some()
             || app.show_help
             || app.plugin_manager.is_open()
             || app.update.is_dialog_open()
@@ -974,7 +979,7 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
         }
         line_idx = app.editor().next_visible_line(line_idx + 1);
     }
-    if focused && !app.sidebar.focused() {
+    if focused && !app.sidebar.focused() && app.diff.is_none() {
         if let Some(y) = cursor_screen {
             let cx = text_x as i64 + cursor_display as i64 - scroll_col as i64;
             if cx >= text_x as i64 {
@@ -1283,6 +1288,7 @@ fn draw_help(app: &App, frame: &mut Frame, area: Rect) {
         Line::from(" Shift+Arrows  Select  Alt+←/→  Word move"),
         Line::from(" Alt+↑/↓  Move line   Alt+Shift+↑/↓  Add cursors"),
         Line::from(" Alt+Z  Fold   Alt+Shift+Z  Fold all   Alt+Shift+X  Unfold all"),
+        Line::from(" Palette: Git: Diff file — Tab unified/side-by-side, [ ] resize"),
         Line::from(" Ctrl+D  Select next occurrence"),
         Line::from(" Ctrl+/  Comment   Shift+Ctrl+D  Duplicate line"),
         Line::from(" Shift+Ctrl+K  Delete line  Alt+O  Symbols"),
@@ -1689,6 +1695,339 @@ fn draw_picker(app: &mut App, frame: &mut Frame, area: Rect) {
         ))),
         footer_area,
     );
+}
+
+/// The in-editor git diff popup (unified or side-by-side).
+fn draw_diff(app: &mut App, frame: &mut Frame, area: Rect) {
+    use crate::diff::DiffMode;
+
+    let Some(view) = app.diff.as_ref() else {
+        return;
+    };
+    let popup = centered_rect(94, 88, area);
+    let bg = app.theme.status_bg;
+    let fg = app.theme.foreground;
+    let added_color = app.theme.status_accent;
+    let removed_color = app.theme.error;
+    let gutter = app.theme.gutter;
+
+    let summary = format!(
+        " {} — {} added, {} removed ",
+        view.title, view.added, view.removed
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(app.theme.tab_active))
+        .style(Style::default().bg(bg))
+        .title(Span::styled(
+            summary,
+            Style::default()
+                .fg(app.theme.status_accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    if inner.width == 0 || inner.height < 3 {
+        return;
+    }
+
+    let header = Rect::new(inner.x, inner.y, inner.width, 1);
+    let body = Rect::new(
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        inner.height.saturating_sub(2),
+    );
+    let footer = Rect::new(
+        inner.x,
+        inner.y + inner.height.saturating_sub(1),
+        inner.width,
+        1,
+    );
+
+    let mut header_spans = vec![Span::styled(
+        format!(" {}", view.path.display()),
+        Style::default().fg(gutter).bg(bg),
+    )];
+    if let Some(note) = &view.note {
+        header_spans.push(Span::styled(
+            format!("  ({note})"),
+            Style::default().fg(removed_color).bg(bg),
+        ));
+    }
+    header_spans.push(Span::styled(
+        format!("  ·  {}", view.mode.label()),
+        Style::default().fg(fg).bg(bg),
+    ));
+    frame.render_widget(
+        Paragraph::new(Line::from(header_spans)).style(Style::default().bg(bg)),
+        header,
+    );
+
+    let rows = &view.rows;
+    let scroll = view.scroll.min(rows.len());
+    if rows.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " No changes ",
+                Style::default().fg(gutter).bg(bg),
+            ))),
+            body,
+        );
+    } else {
+        match view.mode {
+            DiffMode::Unified => {
+                draw_diff_unified(
+                    frame,
+                    body,
+                    rows,
+                    scroll,
+                    bg,
+                    fg,
+                    added_color,
+                    removed_color,
+                    gutter,
+                );
+            }
+            DiffMode::SideBySide => {
+                draw_diff_split(
+                    frame,
+                    body,
+                    rows,
+                    scroll,
+                    view.ratio,
+                    bg,
+                    fg,
+                    added_color,
+                    removed_color,
+                    gutter,
+                );
+            }
+        }
+    }
+
+    let hints = match view.mode {
+        DiffMode::Unified => " Tab side-by-side · j/k scroll · q close ",
+        DiffMode::SideBySide => " Tab unified · [ ] resize · j/k scroll · q close ",
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            hints,
+            Style::default().fg(gutter).bg(bg),
+        )))
+        .style(Style::default().bg(bg)),
+        footer,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_unified(
+    frame: &mut Frame,
+    body: Rect,
+    rows: &[crate::diff::DiffRow],
+    scroll: usize,
+    bg: Color,
+    fg: Color,
+    added_color: Color,
+    removed_color: Color,
+    gutter: Color,
+) {
+    use crate::diff::LineTag;
+    let mut y = body.y;
+    let bottom = body.y + body.height;
+    let number_width = rows
+        .iter()
+        .filter_map(|r| r.right.as_ref().map(|(n, _)| *n))
+        .max()
+        .unwrap_or(1)
+        .to_string()
+        .len()
+        .max(3);
+
+    let emit =
+        |frame: &mut Frame, y: &mut u16, sign: char, number: usize, text: &str, color: Color| {
+            if *y >= bottom {
+                return;
+            }
+            let prefix = format!("{sign} {number:>number_width$} ");
+            let text = fit_text(
+                text,
+                body.width.saturating_sub(prefix.len() as u16) as usize,
+            );
+            frame
+                .buffer_mut()
+                .set_string(body.x, *y, &prefix, Style::default().fg(gutter).bg(bg));
+            frame.buffer_mut().set_string(
+                body.x + prefix.len() as u16,
+                *y,
+                &text,
+                Style::default().fg(color).bg(bg),
+            );
+            *y += 1;
+        };
+
+    for row in rows.iter().skip(scroll) {
+        if y >= bottom {
+            break;
+        }
+        match row.tag {
+            LineTag::Context => {
+                if let Some((number, text)) = &row.left {
+                    emit(frame, &mut y, ' ', *number, text, fg);
+                }
+            }
+            LineTag::Removed => {
+                if let Some((number, text)) = &row.left {
+                    emit(frame, &mut y, '-', *number, text, removed_color);
+                }
+            }
+            LineTag::Added => {
+                if let Some((number, text)) = &row.right {
+                    emit(frame, &mut y, '+', *number, text, added_color);
+                }
+            }
+            LineTag::Modified => {
+                if let Some((number, text)) = &row.left {
+                    emit(frame, &mut y, '-', *number, text, removed_color);
+                }
+                if let Some((number, text)) = &row.right {
+                    emit(frame, &mut y, '+', *number, text, added_color);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_split(
+    frame: &mut Frame,
+    body: Rect,
+    rows: &[crate::diff::DiffRow],
+    scroll: usize,
+    ratio: f64,
+    bg: Color,
+    fg: Color,
+    added_color: Color,
+    removed_color: Color,
+    gutter: Color,
+) {
+    use crate::diff::LineTag;
+    let min_side = 10u16;
+    let left_w = ((body.width as f64 * ratio).round() as u16).clamp(
+        min_side,
+        body.width.saturating_sub(min_side + 1).max(min_side),
+    );
+    let divider_x = body.x + left_w;
+    let right_x = divider_x + 1;
+    let right_w = body.width.saturating_sub(left_w + 1);
+    let number_width = 4usize;
+
+    let bottom = body.y + body.height;
+    for (i, row) in rows.iter().skip(scroll).enumerate() {
+        let y = body.y + i as u16;
+        if y >= bottom {
+            break;
+        }
+        let left = row.left.as_ref();
+        let right = row.right.as_ref();
+        let left_color = match row.tag {
+            LineTag::Added => fg,
+            _ => {
+                if left.is_some() {
+                    if right.is_some() {
+                        if left.map(|(_, t)| t.as_str()) == right.map(|(_, t)| t.as_str()) {
+                            fg
+                        } else {
+                            removed_color
+                        }
+                    } else {
+                        removed_color
+                    }
+                } else {
+                    fg
+                }
+            }
+        };
+        let right_color = match row.tag {
+            LineTag::Removed => fg,
+            LineTag::Added => added_color,
+            LineTag::Modified => added_color,
+            LineTag::Context => fg,
+        };
+        draw_diff_side(
+            frame,
+            body.x,
+            y,
+            left_w,
+            left,
+            left_color,
+            bg,
+            gutter,
+            number_width,
+        );
+        draw_diff_side(
+            frame,
+            right_x,
+            y,
+            right_w,
+            right,
+            if right.is_some() { right_color } else { fg },
+            bg,
+            gutter,
+            number_width,
+        );
+        if let Some(cell) = frame.buffer_mut().cell_mut(Position::new(divider_x, y)) {
+            cell.set_char('│');
+            cell.set_style(Style::default().fg(gutter).bg(bg));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_side(
+    frame: &mut Frame,
+    x: u16,
+    y: u16,
+    width: u16,
+    line: Option<&(usize, String)>,
+    color: Color,
+    bg: Color,
+    gutter: Color,
+    number_width: usize,
+) {
+    let prefix = match line {
+        Some((number, _)) => format!(" {:>number_width$} ", number),
+        None => " ".repeat(number_width + 2),
+    };
+    frame
+        .buffer_mut()
+        .set_string(x, y, &prefix, Style::default().fg(gutter).bg(bg));
+    if let Some((_, text)) = line {
+        let text = fit_text(text, width.saturating_sub(prefix.len() as u16) as usize);
+        frame.buffer_mut().set_string(
+            x + prefix.len() as u16,
+            y,
+            &text,
+            Style::default().fg(color).bg(bg),
+        );
+    }
+}
+
+/// Expands tabs and clips `text` to `width` terminal cells.
+fn fit_text(text: &str, width: usize) -> String {
+    let expanded = text.replace('\t', "    ");
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in expanded.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
+        if used + w > width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
 }
 
 /// The Visual-Studio-style plugin manager overlay.
@@ -2385,6 +2724,60 @@ mod tests {
         );
         assert!(out.contains("last-line"), "output was:\n{out}");
         assert!(out.contains("▸"), "missing fold marker:\n{out}");
+    }
+
+    #[test]
+    fn diff_popup_renders_both_layouts() {
+        use crate::diff::{DiffMode, DiffRow, DiffView, LineTag};
+        use std::path::PathBuf;
+        let mut app = App::new(vec![]);
+        app.diff = Some(DiffView {
+            path: PathBuf::from("/src/a.rs"),
+            title: "a.rs".into(),
+            rows: vec![
+                DiffRow {
+                    tag: LineTag::Context,
+                    left: Some((1, "keep".into())),
+                    right: Some((1, "keep".into())),
+                },
+                DiffRow {
+                    tag: LineTag::Modified,
+                    left: Some((2, "old".into())),
+                    right: Some((2, "new".into())),
+                },
+                DiffRow {
+                    tag: LineTag::Added,
+                    left: None,
+                    right: Some((3, "fresh".into())),
+                },
+                DiffRow {
+                    tag: LineTag::Removed,
+                    left: Some((3, "gone".into())),
+                    right: None,
+                },
+            ],
+            mode: DiffMode::Unified,
+            ratio: 0.5,
+            scroll: 0,
+            added: 1,
+            removed: 1,
+            note: None,
+        });
+        let out = render(&mut app, 100, 30);
+        assert!(out.contains("a.rs"), "output was:\n{out}");
+        assert!(
+            out.contains("old") && out.contains("new"),
+            "output was:\n{out}"
+        );
+        assert!(out.contains("fresh"), "output was:\n{out}");
+
+        app.diff.as_mut().unwrap().mode = DiffMode::SideBySide;
+        let out = render(&mut app, 100, 30);
+        assert!(out.contains("│"), "missing divider:\n{out}");
+        assert!(
+            out.contains("old") && out.contains("new"),
+            "output was:\n{out}"
+        );
     }
 
     #[test]

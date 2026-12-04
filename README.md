@@ -26,6 +26,7 @@
 - **Programmable Automations (TextWrite):** Script edits, custom themes, and timed UI automations in a clean, built-in language (or Rhai).
 - **Optional Vim Layer (`Alt+V`):** Switch seamlessly between modern editor shortcuts and Vim modal editing.
 - **Indentation Folds & Session Restore:** Collapse blocks with `Alt+Z`; tabs, split layout, cursors, scroll, and folds reopen where you left them when `ft` starts with no file arguments.
+- **In-editor Diff View:** Compare the buffer against the git index (including unsaved edits) with unified or side-by-side layouts and a resizable divider.
 
 ## Quick start
 
