@@ -38,6 +38,35 @@ pub fn execute(command: &RunCommand) -> std::io::Result<Output> {
         .output()
 }
 
+/// Runs one program with arguments and no shell, capturing its output.
+pub fn execute_program(program: &str, args: &[String], cwd: &Path) -> std::io::Result<Output> {
+    Command::new(program).args(args).current_dir(cwd).output()
+}
+
+/// Whether `program` can be found on `PATH`.
+pub fn command_available(program: &str) -> bool {
+    if program.contains('/') || program.contains('\\') {
+        return Path::new(program).is_file();
+    }
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let extensions: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
+            .split(';')
+            .map(|e| e.to_ascii_lowercase())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    std::env::split_paths(&path).any(|dir| {
+        extensions
+            .iter()
+            .any(|ext| dir.join(format!("{program}{ext}")).is_file())
+    })
+}
+
 /// Quotes a path for the platform shell.
 fn quote(path: &Path) -> String {
     let text = path.to_string_lossy();

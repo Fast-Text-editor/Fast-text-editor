@@ -17,12 +17,14 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use ratatui::style::Color;
+use serde_json::{json, Value};
 use unicode_width::UnicodeWidthChar;
 
 use crate::config::Config;
 use crate::debug::{DebugSession, DebugUi, DebugUpdate, Phase, Section};
 use crate::find_in_files;
 use crate::lsp::{InstallHint, LspManager};
+use crate::opencode::{DiagnosticLine, Task};
 use crate::picker::{Picker, PickerItem, PickerOutcome};
 use crate::plugin_manager::{ManagerAction, PluginManager};
 use crate::sidebar::{Sidebar, SidebarAction};
@@ -526,6 +528,13 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "Fold all",
     "Unfold all",
     "Run file",
+    "Reload from disk",
+    "OpenCode: fix selection",
+    "OpenCode: fix file",
+    "OpenCode: explain diagnostics",
+    "OpenCode: bridge start",
+    "OpenCode: bridge stop",
+    "OpenCode: bridge status",
     "Debug: Start or Continue",
     "Debug: Stop",
     "Debug: Toggle Breakpoint",
@@ -983,6 +992,18 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// A cheap fingerprint of a file's on-disk state: `(modified nanos, length)`.
+fn disk_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as u64;
+    Some((modified, meta.len()))
+}
+
 /// Reads the git index (staged) version of `path` for the diff view.
 ///
 /// Returns the old text plus an optional note. An untracked file yields an
@@ -1134,6 +1155,12 @@ pub struct App {
     pub file_finder: Option<FileFinder>,
     /// When undo snapshots were last written, for the periodic autosave.
     last_persist: Instant,
+    /// Last seen `(modified, len)` per open file, for external-change detection.
+    disk_stamps: BTreeMap<PathBuf, (u64, u64)>,
+    /// Files changed on disk while the buffer had unsaved edits.
+    external_changes: BTreeSet<PathBuf>,
+    /// When the filesystem was last checked for external changes.
+    last_disk_check: Instant,
     /// True while a lifecycle hook is running, so `save()` inside
     /// `on_buffer_save` cannot recurse forever.
     in_hook: bool,
@@ -1155,6 +1182,8 @@ pub struct App {
     pub breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     /// Debug adapters from config: the built-in registry plus overrides.
     pub debug_adapters: Vec<crate::debug::AdapterConfig>,
+    /// The local bridge OpenCode connects to, when started.
+    pub bridge: Option<crate::bridge::BridgeHandle>,
     /// Hides nonessential panels for distraction-free writing.
     pub focus_mode: bool,
     /// Underlines typos in prose/comments.
@@ -1454,6 +1483,13 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
+        let disk_stamps: BTreeMap<PathBuf, (u64, u64)> = editors
+            .iter()
+            .filter_map(|e| {
+                let path = e.doc.path()?;
+                Some((path.to_path_buf(), disk_stamp(path)?))
+            })
+            .collect();
         let mut app = Self {
             editors,
             active: 0,
@@ -1508,6 +1544,9 @@ impl App {
             run_hit: Rect::default(),
             file_finder: None,
             last_persist: Instant::now(),
+            disk_stamps,
+            external_changes: BTreeSet::new(),
+            last_disk_check: Instant::now(),
             in_hook: false,
             keybindings: HashMap::new(),
             config_path: None,
@@ -1523,6 +1562,7 @@ impl App {
             debug_ui: crate::debug::DebugUi::default(),
             breakpoints: BTreeMap::new(),
             debug_adapters: crate::debug::default_adapters(),
+            bridge: None,
             focus_mode: false,
             spell_check: false,
             recording: None,
@@ -2316,6 +2356,35 @@ impl App {
                 self.run_active_file();
                 true
             }
+            "Reload from disk" => {
+                self.reload_active_from_disk();
+                true
+            }
+            "OpenCode: fix selection" => {
+                self.opencode_fix_selection();
+                true
+            }
+            "OpenCode: fix file" => {
+                self.opencode_fix_file();
+                true
+            }
+            "OpenCode: explain diagnostics" => {
+                self.opencode_explain_diagnostics();
+                true
+            }
+            "OpenCode: bridge start" => {
+                self.start_bridge();
+                true
+            }
+            "OpenCode: bridge stop" => {
+                self.stop_bridge();
+                true
+            }
+            "OpenCode: bridge status" => {
+                let status = self.bridge_status();
+                self.set_message(status);
+                true
+            }
             "Debug: Start or Continue" => {
                 self.start_or_continue_debug();
                 true
@@ -3057,6 +3126,10 @@ impl App {
     pub fn tick(&mut self) {
         self.poll_terminal();
         self.poll_debug();
+        self.poll_bridge();
+        if self.last_disk_check.elapsed() >= Duration::from_secs(1) {
+            self.check_disk_changes();
+        }
         self.poll_update_events();
         self.poll_lsp_install_events();
         self.run_pending();
@@ -4607,6 +4680,7 @@ impl App {
         }
         match self.editors[self.active].doc.save() {
             Ok(()) => {
+                self.remember_disk_stamp(self.active);
                 let _ = fast_text_core::undo::save(&self.editors[self.active].doc);
                 let title = self.editors[self.active].title();
                 self.set_message(format!("Saved {title}"));
@@ -4621,11 +4695,20 @@ impl App {
             return;
         }
         let path = PathBuf::from(path);
-        let ed = &mut self.editors[self.active];
-        match ed.doc.save_as(path.clone()) {
+        let saved = {
+            let ed = &mut self.editors[self.active];
+            match ed.doc.save_as(path.clone()) {
+                Ok(()) => {
+                    ed.language = LanguageId::from_path(&path.to_string_lossy());
+                    let _ = fast_text_core::undo::save(&ed.doc);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        };
+        match saved {
             Ok(()) => {
-                ed.language = LanguageId::from_path(&path.to_string_lossy());
-                let _ = fast_text_core::undo::save(&ed.doc);
+                self.remember_disk_stamp(self.active);
                 self.set_message(format!("Saved {}", path.display()));
                 self.run_buffer_hooks("on_buffer_save");
             }
@@ -4656,6 +4739,407 @@ impl App {
             self.prompt = Prompt::Find {
                 input: String::new(),
             };
+        }
+    }
+
+    // --- External file changes ---------------------------------------------
+
+    /// Records the current on-disk stamp of the buffer at `index`, so a save
+    /// is not mistaken for an external change.
+    fn remember_disk_stamp(&mut self, index: usize) {
+        let Some(path) = self.editors.get(index).and_then(|e| e.doc.path()) else {
+            return;
+        };
+        if let Some(stamp) = disk_stamp(path) {
+            self.disk_stamps.insert(path.to_path_buf(), stamp);
+            self.external_changes.remove(path);
+        }
+    }
+
+    /// Re-reads files that changed on disk (for example after OpenCode or a
+    /// `git checkout` edited them). Clean buffers reload silently; dirty ones
+    /// are only flagged so no unsaved work is lost.
+    pub fn check_disk_changes(&mut self) {
+        self.last_disk_check = Instant::now();
+        for index in 0..self.editors.len() {
+            let Some(path) = self.editors[index].doc.path().map(PathBuf::from) else {
+                continue;
+            };
+            let Some(stamp) = disk_stamp(&path) else {
+                continue;
+            };
+            match self.disk_stamps.get(&path) {
+                None => {
+                    self.disk_stamps.insert(path, stamp);
+                }
+                Some(previous) if *previous != stamp => {
+                    self.disk_stamps.insert(path.clone(), stamp);
+                    let dirty = self.editors[index].doc.is_dirty();
+                    if dirty {
+                        self.external_changes.insert(path.clone());
+                        if index == self.active {
+                            self.set_message(format!(
+                                "{} changed on disk (Ctrl+R reloads)",
+                                path.display()
+                            ));
+                        }
+                    } else {
+                        let reloaded = self.reload_editor(index);
+                        if reloaded && index == self.active {
+                            self.set_message(format!(
+                                "Reloaded {} (changed on disk)",
+                                path.display()
+                            ));
+                        }
+                    }
+                    if let Some(bridge) = self.bridge.as_ref() {
+                        bridge.broadcast(
+                            "file_changed",
+                            json!({ "path": path.to_string_lossy(), "dirty": dirty }),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Re-reads one buffer from disk, keeping the caret where it was.
+    fn reload_editor(&mut self, index: usize) -> bool {
+        let Some(path) = self
+            .editors
+            .get(index)
+            .and_then(|e| e.doc.path().map(PathBuf::from))
+        else {
+            return false;
+        };
+        match Document::from_file(&path) {
+            Ok(doc) => {
+                let ed = &mut self.editors[index];
+                let cursor = ed.doc.cursor();
+                let language = LanguageId::from_path(&path.to_string_lossy());
+                ed.doc = doc;
+                ed.language = language;
+                // Line numbers may have shifted, so indentation folds from
+                // the old text no longer make sense.
+                ed.unfold_all();
+                let max = ed.doc.buffer().len_chars();
+                ed.doc.set_cursor(cursor.min(max));
+                self.external_changes.remove(&path);
+                true
+            }
+            Err(e) => {
+                self.set_error(format!("Reload failed: {e}"));
+                false
+            }
+        }
+    }
+
+    /// `Ctrl+R`: re-reads the active buffer, discarding unsaved edits.
+    pub fn reload_active_from_disk(&mut self) {
+        if self.editor().doc.path().is_none() {
+            self.set_error("Buffer has no file to reload");
+            return;
+        }
+        let dirty = self.editor().doc.is_dirty();
+        if self.reload_editor(self.active) {
+            if dirty {
+                self.set_message("Reloaded from disk (unsaved changes discarded)");
+            } else {
+                self.set_message("Reloaded from disk");
+            }
+        }
+    }
+
+    // --- OpenCode integration ----------------------------------------------
+
+    /// Starts the local bridge OpenCode connects to.
+    pub fn start_bridge(&mut self) {
+        if self.bridge.is_some() {
+            let status = self.bridge_status();
+            self.set_message(status);
+            return;
+        }
+        match crate::bridge::BridgeHandle::start() {
+            Ok(bridge) => {
+                let message = format!(
+                    "OpenCode bridge on 127.0.0.1:{} · {}",
+                    bridge.port,
+                    bridge.discovery_path().display()
+                );
+                self.bridge = Some(bridge);
+                self.set_message(message);
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    /// Stops the bridge and removes its discovery file.
+    pub fn stop_bridge(&mut self) {
+        match self.bridge.take() {
+            Some(mut bridge) => {
+                bridge.stop();
+                self.set_message("OpenCode bridge stopped");
+            }
+            None => self.set_message("OpenCode bridge is not running"),
+        }
+    }
+
+    /// A one-line description of the bridge for the status bar.
+    pub fn bridge_status(&self) -> String {
+        match &self.bridge {
+            Some(bridge) => format!(
+                "OpenCode bridge: 127.0.0.1:{} · {}",
+                bridge.port,
+                bridge.discovery_path().display()
+            ),
+            None => "OpenCode bridge: stopped".to_string(),
+        }
+    }
+
+    /// Answers bridge requests once per tick.
+    fn poll_bridge(&mut self) {
+        let mut requests = Vec::new();
+        if let Some(bridge) = self.bridge.as_ref() {
+            while let Some(request) = bridge.try_recv() {
+                requests.push(request);
+            }
+        }
+        for request in requests {
+            let response = self.answer_bridge(&request.method, &request.params);
+            let _ = request.reply.send(response);
+        }
+    }
+
+    /// Executes one bridge method against the live editor.
+    fn answer_bridge(&mut self, method: &str, params: &Value) -> Value {
+        match method {
+            "state" => {
+                let include_text = params
+                    .get("include_text")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ed = self.editor();
+                let position = ed.doc.cursor_position();
+                let (start, end) = ed.doc.selection_range();
+                let mut diagnostics = Vec::new();
+                for line in 0..ed.doc.buffer().len_lines() {
+                    if let Some(diag) = self.diagnostic_for_line(line) {
+                        diagnostics.push(json!({
+                            "line": line,
+                            "severity": format!("{:?}", diag.severity()).to_ascii_lowercase(),
+                            "message": diag.message,
+                        }));
+                    }
+                }
+                json!({
+                    "file": ed.doc.path().map(|p| p.to_string_lossy().into_owned()),
+                    "title": ed.title(),
+                    "language": ed.language.name(),
+                    "cursor": ed.doc.cursor(),
+                    "line": position.line,
+                    "col": position.col,
+                    "selection": { "start": start, "end": end, "text": ed.doc.selected_text() },
+                    "dirty": ed.doc.is_dirty(),
+                    "doc_len": ed.doc.buffer().len_chars(),
+                    "line_count": ed.doc.buffer().len_lines(),
+                    "diagnostics": diagnostics,
+                    "text": if include_text { Value::String(ed.doc.text()) } else { Value::Null },
+                })
+            }
+            "buffers" => {
+                let active = self.active;
+                let buffers: Vec<Value> = self
+                    .editors
+                    .iter()
+                    .enumerate()
+                    .map(|(index, ed)| {
+                        json!({
+                            "index": index,
+                            "file": ed.doc.path().map(|p| p.to_string_lossy().into_owned()),
+                            "title": ed.title(),
+                            "dirty": ed.doc.is_dirty(),
+                            "active": index == active,
+                        })
+                    })
+                    .collect();
+                json!({ "buffers": buffers })
+            }
+            "open" => {
+                let Some(path) = params.get("path").and_then(Value::as_str) else {
+                    return json!({ "error": "open needs a `path`" });
+                };
+                self.open_path(PathBuf::from(path));
+                json!({ "ok": true, "file": self.editor().doc.path().map(|p| p.to_string_lossy().into_owned()) })
+            }
+            "edit" => {
+                let start = params.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let end = params
+                    .get("end")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(start);
+                let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+                let max = self.editor().doc.buffer().len_chars();
+                let start = start.min(max);
+                let end = end.clamp(start, max);
+                let ed = self.editor_mut();
+                if text.is_empty() {
+                    ed.doc.delete_range(start, end);
+                } else {
+                    ed.doc.select(start, end);
+                    ed.doc.insert_str(text);
+                }
+                ed.doc.collapse_selection();
+                json!({ "ok": true, "cursor": ed.doc.cursor() })
+            }
+            "insert" => {
+                let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+                let ed = self.editor_mut();
+                ed.doc.collapse_selection();
+                ed.doc.insert_str(text);
+                json!({ "ok": true, "cursor": ed.doc.cursor() })
+            }
+            "select" => {
+                let start = params.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let end = params
+                    .get("end")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(start);
+                let ed = self.editor_mut();
+                let max = ed.doc.buffer().len_chars();
+                ed.doc.select(start.min(max), end.min(max));
+                json!({ "ok": true })
+            }
+            "goto" => {
+                let line = params.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let col = params.get("col").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let ed = self.editor_mut();
+                let line = line.min(ed.doc.buffer().len_lines().saturating_sub(1));
+                let col = col.min(ed.doc.buffer().line_len_chars(line));
+                let at = ed.doc.index_of(Position::new(line, col));
+                ed.doc.set_cursor(at);
+                json!({ "ok": true })
+            }
+            "save" => {
+                if self.editor().doc.path().is_none() {
+                    return json!({ "error": "the buffer has no file path" });
+                }
+                self.save();
+                json!({ "ok": true })
+            }
+            "reload" => {
+                self.reload_active_from_disk();
+                json!({ "ok": true })
+            }
+            "message" => {
+                if let Some(text) = params.get("text").and_then(Value::as_str) {
+                    self.set_message(text.to_string());
+                }
+                json!({ "ok": true })
+            }
+            other => json!({ "error": format!("unsupported method `{other}`") }),
+        }
+    }
+
+    /// Asks OpenCode to fix the selected code.
+    pub fn opencode_fix_selection(&mut self) {
+        if !self.editor().doc.has_selection() {
+            self.set_error("Select the code to fix first");
+            return;
+        }
+        let path = self
+            .editor()
+            .doc
+            .path()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("untitled"));
+        let language = self.editor().language.name().to_string();
+        let selection = self.editor().doc.selected_text();
+        let diagnostics = self.active_diagnostics();
+        let prompt = crate::opencode::prompt(
+            Task::FixSelection,
+            &path,
+            &language,
+            &selection,
+            &diagnostics,
+        );
+        self.run_opencode(&prompt);
+    }
+
+    /// Asks OpenCode to fix the active file.
+    pub fn opencode_fix_file(&mut self) {
+        let Some(path) = self.editor().doc.path().map(PathBuf::from) else {
+            self.set_error("Save the buffer first: OpenCode needs a file to fix");
+            return;
+        };
+        let language = self.editor().language.name().to_string();
+        let diagnostics = self.active_diagnostics();
+        let prompt = crate::opencode::prompt(Task::FixFile, &path, &language, "", &diagnostics);
+        self.run_opencode(&prompt);
+    }
+
+    /// Asks OpenCode to explain and fix the active file's diagnostics.
+    pub fn opencode_explain_diagnostics(&mut self) {
+        let path = self
+            .editor()
+            .doc
+            .path()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("untitled"));
+        let language = self.editor().language.name().to_string();
+        let diagnostics = self.active_diagnostics();
+        let prompt =
+            crate::opencode::prompt(Task::ExplainDiagnostics, &path, &language, "", &diagnostics);
+        self.run_opencode(&prompt);
+    }
+
+    /// Diagnostics for the active buffer, as prompt lines.
+    fn active_diagnostics(&self) -> Vec<DiagnosticLine> {
+        let lines = self.editor().doc.buffer().len_lines();
+        (0..lines)
+            .filter_map(|line| {
+                self.diagnostic_for_line(line).map(|diag| DiagnosticLine {
+                    line: line + 1,
+                    severity: format!("{:?}", diag.severity()).to_ascii_lowercase(),
+                    message: diag.message.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Runs `opencode run <prompt>` in the workspace and shows its output.
+    fn run_opencode(&mut self, prompt: &str) {
+        if !crate::run::command_available("opencode") {
+            self.set_error("opencode is not installed (see https://opencode.ai)");
+            return;
+        }
+        let root = self.sidebar.root().to_path_buf();
+        let args = crate::opencode::run_args(prompt);
+        match crate::run::execute_program("opencode", &args, &root) {
+            Ok(output) => {
+                self.console_visible = true;
+                self.console_output.push("── opencode run ──".to_string());
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    self.console_output.push(line.to_string());
+                }
+                for line in String::from_utf8_lossy(&output.stderr).lines() {
+                    self.console_output.push(line.to_string());
+                }
+                self.terminal_scroll = 0;
+                // OpenCode edits files directly; pick them up right away.
+                self.check_disk_changes();
+                if output.status.success() {
+                    self.set_message("OpenCode finished");
+                } else {
+                    self.set_error(format!(
+                        "opencode exited with code {}",
+                        output.status.code().unwrap_or(-1)
+                    ));
+                }
+            }
+            Err(e) => self.set_error(format!("Cannot run opencode: {e}")),
         }
     }
 
@@ -5788,6 +6272,10 @@ impl App {
                     };
                     return true;
                 }
+                KeyCode::Char('r') => {
+                    self.reload_active_from_disk();
+                    return true;
+                }
                 KeyCode::Char('l') => {
                     self.prompt = Prompt::Language {
                         input: String::new(),
@@ -6598,6 +7086,56 @@ mod tests {
     }
 
     #[test]
+    fn external_changes_reload_a_clean_buffer() {
+        let dir = std::env::temp_dir().join(format!("ft-live-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("live.txt");
+        std::fs::write(&path, "one\n").unwrap();
+
+        let mut app = App::new(vec![path.clone()]);
+        app.check_disk_changes(); // seed the stamp
+        std::fs::write(&path, "two\nthree\n").unwrap();
+        app.check_disk_changes();
+
+        assert_eq!(app.editor().doc.text(), "two\nthree\n");
+        assert!(!app.editor().doc.is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_changes_never_clobber_a_dirty_buffer() {
+        let dir = std::env::temp_dir().join(format!("ft-live-dirty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dirty.txt");
+        std::fs::write(&path, "original\n").unwrap();
+
+        let mut app = App::new(vec![path.clone()]);
+        app.check_disk_changes();
+        app.editor_mut().doc.insert_str("mine");
+        std::fs::write(&path, "theirs\n").unwrap();
+        app.check_disk_changes();
+
+        assert!(app.editor().doc.text().contains("mine"));
+        assert!(app.external_changes.contains(&path));
+
+        // Ctrl+R takes the version from disk.
+        app.reload_active_from_disk();
+        assert_eq!(app.editor().doc.text(), "theirs\n");
+        assert!(!app.external_changes.contains(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_without_a_file_reports_an_error() {
+        let mut app = empty_app();
+        app.reload_active_from_disk();
+        assert!(app.is_error);
+        assert!(app.message.unwrap().contains("no file"));
+    }
+
+    #[test]
     fn session_keeps_untitled_scratch_buffers() {
         let mut app = empty_app();
         set_text(&mut app, "scratch text");
@@ -6743,6 +7281,56 @@ mod tests {
         assert!(note.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bridge_reads_and_edits_the_active_buffer() {
+        let mut app = empty_app();
+        set_text(&mut app, "hello world");
+
+        let state = app.answer_bridge("state", &json!({ "include_text": true }));
+        assert_eq!(state["text"], "hello world");
+        assert_eq!(state["selection"]["text"], "");
+        assert_eq!(state["journal"], Value::Null);
+
+        let edit = app.answer_bridge("edit", &json!({ "start": 0, "end": 5, "text": "goodbye" }));
+        assert_eq!(edit["ok"], true);
+        assert_eq!(app.editor().doc.text(), "goodbye world");
+
+        // An empty replacement deletes the range.
+        app.answer_bridge("edit", &json!({ "start": 0, "end": 8, "text": "" }));
+        assert_eq!(app.editor().doc.text(), "world");
+
+        app.answer_bridge("insert", &json!({ "text": "> " }));
+        assert_eq!(app.editor().doc.text(), "> world");
+
+        app.answer_bridge("select", &json!({ "start": 0, "end": 2 }));
+        assert_eq!(app.editor().doc.selected_text(), "> ");
+
+        app.answer_bridge("goto", &json!({ "line": 0, "col": 2 }));
+        assert_eq!(app.editor().doc.cursor(), 2);
+
+        let error = app.answer_bridge("teleport", &Value::Null);
+        assert!(error["error"].as_str().unwrap().contains("unsupported"));
+    }
+
+    #[test]
+    fn the_bridge_lists_buffers_and_refuses_to_save_untitled_ones() {
+        let mut app = empty_app();
+        let list = app.answer_bridge("buffers", &Value::Null);
+        assert_eq!(list["buffers"].as_array().unwrap().len(), 1);
+        assert_eq!(list["buffers"][0]["active"], true);
+
+        let saved = app.answer_bridge("save", &Value::Null);
+        assert!(saved["error"].as_str().unwrap().contains("no file path"));
+    }
+
+    #[test]
+    fn opencode_fix_selection_needs_a_selection() {
+        let mut app = empty_app();
+        app.opencode_fix_selection();
+        assert!(app.is_error);
+        assert!(app.message.unwrap().contains("Select the code"));
     }
 
     #[test]

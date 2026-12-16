@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::run::command_available;
+
 // ---------------------------------------------------------------------------
 // Wire framing
 // ---------------------------------------------------------------------------
@@ -333,30 +335,6 @@ pub fn candidates_for<'a>(path: &Path, adapters: &'a [AdapterConfig]) -> Vec<&'a
         .iter()
         .filter(|a| a.languages.contains(&ext))
         .collect()
-}
-
-/// Whether `program` can be found on `PATH`.
-pub fn command_available(program: &str) -> bool {
-    if program.contains('/') || program.contains('\\') {
-        return Path::new(program).is_file();
-    }
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    let extensions: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
-            .split(';')
-            .map(|e| e.to_ascii_lowercase())
-            .collect()
-    } else {
-        vec![String::new()]
-    };
-    std::env::split_paths(&path).any(|dir| {
-        extensions
-            .iter()
-            .any(|ext| dir.join(format!("{program}{ext}")).is_file())
-    })
 }
 
 /// Picks the adapter for `path`: the first installed candidate, else the first

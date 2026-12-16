@@ -5,6 +5,7 @@
 //! `fast-text` and the short `ft` binaries can share the same entry point.
 
 pub mod app;
+pub mod bridge;
 pub mod catalog;
 pub mod config;
 pub mod debug;
@@ -12,6 +13,7 @@ pub mod diff;
 pub mod find_in_files;
 pub mod git;
 pub mod lsp;
+pub mod opencode;
 pub mod picker;
 pub mod plugin_manager;
 pub mod registry;

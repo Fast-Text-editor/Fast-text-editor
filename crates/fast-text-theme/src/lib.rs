@@ -44,6 +44,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "solarized-dark",
     "solarized-light",
     "gojo",
+    "vscode-dark",
 ];
 
 /// Every color key the schema understands, in documentation order.
@@ -95,6 +96,7 @@ const BUILTINS: &[(&str, &str)] = &[
         include_str!("../themes/solarized-light.toml"),
     ),
     ("gojo", include_str!("../themes/gojo.toml")),
+    ("vscode-dark", include_str!("../themes/vscode-dark.toml")),
 ];
 
 /// An 8-bit RGB color.
@@ -700,7 +702,7 @@ mod tests {
 
     #[test]
     fn every_builtin_parses() {
-        assert_eq!(Theme::names().len(), 11);
+        assert_eq!(Theme::names().len(), 12);
         for name in Theme::names() {
             let theme = Theme::builtin(name).unwrap_or_else(|| panic!("{name} missing"));
             assert_eq!(theme.name, *name);
@@ -717,7 +719,7 @@ mod tests {
         }
         backgrounds.sort_by_key(|c| c.to_u32());
         backgrounds.dedup();
-        assert_eq!(backgrounds.len(), 11);
+        assert_eq!(backgrounds.len(), 12);
     }
 
     #[test]

@@ -1,0 +1,33 @@
+# vscode-dark — the default VS Code Dark+ palette as a Fast Text theme.
+name = "vscode-dark"
+dark = true
+
+[ui]
+background = "#1e1e1e"
+foreground = "#d4d4d4"
+gutter = "#858585"
+gutter_active = "#c6c6c6"
+cursor_line = "#2a2d2e"
+selection = "#264f78"
+status_bg = "#007acc"
+status_fg = "#ffffff"
+status_accent = "#75beff"
+prompt_bg = "#252526"
+tab_active = "#007acc"
+tab_inactive = "#8c8c8c"
+error = "#f14c4c"
+warning = "#cca700"
+
+[syntax]
+plain = "#d4d4d4"
+keyword = "#569cd6"
+type = "#4ec9b0"
+function = "#dcdcaa"
+string = "#ce9178"
+number = "#b5cea8"
+comment = "#6a9955"
+operator = "#d4d4d4"
+punctuation = "#d4d4d4"
+constant = "#4fc1ff"
+attribute = "#9cdcfe"
+variable = "#9cdcfe"

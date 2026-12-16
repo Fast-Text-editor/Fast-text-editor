@@ -4,6 +4,19 @@ All notable changes to Fast Text are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.4] - 2026-12-16
+
+### Added
+
+- **OpenCode integration**: a loopback-only JSON bridge (start it with *OpenCode: bridge start*) lets OpenCode read the live buffer, apply edits as undoable steps and open files through the accompanying `contrib/opencode-plugin/fast-text` plugin (`ft_state`, `ft_edit`, `ft_open`). Requests carry a token from a `0600` discovery file, and file changes are broadcast back to connected clients.
+- **OpenCode CLI commands**: *fix selection*, *fix file* and *explain diagnostics* build a prompt from the buffer, language and LSP diagnostics, run `opencode run` in the workspace and print the output in the terminal panel.
+- **Live external changes**: open files are checked once a second. Clean buffers reload in place keeping the caret; dirty buffers are flagged instead of overwritten, and `Ctrl+R` takes the disk version on demand.
+- **VS Code Dark+ theme**: `vscode-dark` (aliases `vscode`, `vs-code`, `dark+`) reproduces the default VS Code palette.
+
+### Changed
+
+- The local PATH lookup and shell-free program runner moved into the shared `run` module so the debugger and OpenCode integration use the same code.
+
 ## [0.9.3] - 2026-12-16
 
 ### Added

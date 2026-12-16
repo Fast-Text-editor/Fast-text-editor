@@ -31,6 +31,7 @@ Fast Text uses one shared keymap across the terminal, desktop, and web frontends
 | `Alt+V` | Toggle Vim layer | `Ctrl+←/↑` `Ctrl+→/↓` | Previous / next split pane |
 | `Alt+Z` | Toggle fold at caret | `Alt+Shift+Z` | Fold all blocks |
 | `Alt+Shift+X` | Unfold all blocks | `Ctrl+F5` | Run active file |
+| `Ctrl+R` | Reload from disk | | |
 | `F5` | Debug: start / continue | `F9` | Toggle breakpoint |
 | `F10` | Step over | `F11` | Step into |
 | `Shift+F11` | Step out | `Shift+F5` | Stop debugging |

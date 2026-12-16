@@ -122,13 +122,14 @@ fast-text/
 - **One-click Run** (`Ctrl+F5`, or the ▶ Run button) for the active file, plus a DAP debugger: `F5` start/continue, `F9` breakpoints, `F10`/`F11` stepping, variables, watches, registers and disassembly.
 - **Nested split panes** (`ft -O ...`), tabs, mouse editing, multi-cursor, macros, find-in-files.
 - **Fuzzy file finder** (`Ctrl+F`) and **command palette** (`Ctrl+P`).
+- **OpenCode integration**: a live bridge lets OpenCode read and edit the running buffer, palette commands fix the selection or file with diagnostics, and files changed on disk reload in real time (`Ctrl+R` forces it).
 
 ### Plugins, themes, and scripting
 - **47 first-party plugins** installable from the plugin manager (`Alt+M`).
-- **11 built-in themes** + custom TOML themes in `~/.config/fast-text/themes/`.
+- **12 built-in themes** (including a VS Code Dark+ palette) + custom TOML themes in `~/.config/fast-text/themes/`.
 - **TextWrite** for scripts/automations (`Ctrl+E`, `Alt+R`) and **Rhai** for plugins.
 
-See: [Keybindings](docs/keybindings.md) · [Plugins & themes](docs/plugins.md) · [TextWrite](docs/textwrite.md) · [Scripting bridge](docs/scripting.md)
+See: [Keybindings](docs/keybindings.md) · [Plugins & themes](docs/plugins.md) · [TextWrite](docs/textwrite.md) · [Scripting bridge](docs/scripting.md) · [OpenCode integration](docs/opencode.md)
 
 ## Power shortcuts
 

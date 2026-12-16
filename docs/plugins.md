@@ -130,7 +130,8 @@ shows each plugin's grant in its details pane.
 ## Themes
 
 Built-in themes: `dark`, `light`, `one-dark`, `monokai`, `dracula`, `nord`,
-`gruvbox`, `tokyo-night`, `solarized-dark`, `solarized-light`, `gojo`.
+`gruvbox`, `tokyo-night`, `solarized-dark`, `solarized-light`, `gojo`,
+`vscode-dark` (VS Code Dark+; alias `vscode`).
 
 Set in config:
 

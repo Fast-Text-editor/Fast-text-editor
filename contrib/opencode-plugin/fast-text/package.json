@@ -1,0 +1,15 @@
+{
+  "name": "opencode-fast-text",
+  "version": "0.1.0",
+  "description": "OpenCode tools for the running Fast Text editor",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": [
+    "index.ts"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}

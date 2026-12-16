@@ -84,6 +84,7 @@ impl Theme {
             "onedark" | "atom-one-dark" => "one-dark",
             "gruvbox-dark" => "gruvbox",
             "tokyonight" => "tokyo-night",
+            "vscode" | "vs-code" | "vs-code-dark" | "vscodedark" | "dark+" => "vscode-dark",
             "solarized" => "solarized-dark",
             "solarizedlight" => "solarized-light",
             _ => "",
@@ -211,6 +212,7 @@ mod tests {
         assert_eq!(Theme::canonical_name("One_Dark"), Some("one-dark"));
         assert_eq!(Theme::by_name("default").unwrap().name, "dark");
         assert_eq!(Theme::by_name("solarized").unwrap().name, "solarized-dark");
+        assert_eq!(Theme::by_name("VS Code").unwrap().name, "vscode-dark");
     }
 
     #[test]
