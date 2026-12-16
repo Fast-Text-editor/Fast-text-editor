@@ -309,9 +309,12 @@ fn drives_a_mock_adapter_through_a_stopped_session() {
     app.debug_ui.focus = false;
     app.debug_ui.open = false;
     app.handle_key(KeyEvent::new(KeyCode::F(9), KeyModifiers::NONE));
+    // Breakpoints are keyed by canonical path (Windows adds a `\\?\` prefix,
+    // macOS resolves /var to /private/var).
+    let key = std::fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
     assert!(
         app.breakpoints
-            .get(&source)
+            .get(&key)
             .is_some_and(|lines| lines.contains(&0)),
         "{:?}",
         app.breakpoints
