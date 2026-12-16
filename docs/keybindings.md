@@ -10,18 +10,18 @@ Fast Text uses one shared keymap across the terminal, desktop, and web frontends
 | `Ctrl+S` | Save | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `F2` | Save as | `Ctrl+A` | Select all |
 | `Ctrl+O` | Open file | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` | Cut / Copy / Paste |
-| `Ctrl+N` | New buffer | `Ctrl+F` | Find |
+| `Ctrl+N` | New buffer | `Ctrl+Shift+F` | Find |
 | `Ctrl+W` | Close buffer | `F3` / `F4` | Find next / previous |
 | `Ctrl+Q` | Quit | `Ctrl+H` | Replace all |
 | `Ctrl+G` | Go to line | `Ctrl+T` | Toggle theme |
-| `Ctrl+L` | Language picker | `Ctrl+P` | Fuzzy file finder |
-| `Ctrl+Shift+C` | Command palette | `Alt+:` | `:` command bar |
-| `Ctrl+Space` | Complete | `F5` | Hover info |
+| `Ctrl+L` | Language picker | `Ctrl+F` | Go to file (fuzzy) |
+| `Ctrl+P` / `Ctrl+Shift+C` | Command palette | `Alt+:` | `:` command bar |
+| `Ctrl+Space` | Complete | `Alt+K` | Hover info |
 | `F12` | Go to definition | `Alt+H` | Help |
 | `Esc` | Collapse selection | `Alt+M` | Plugin manager |
 | `Ctrl+B` | Toggle explorer | `Ctrl+Shift+O` | Open folder |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab | `Alt+1` `Alt+2` `Alt+3` | Cursor bar / block / underline |
-| `Ctrl+Shift+F` / `Alt+F` | Find in files | `Ctrl+D` | Select next occurrence |
+| `Alt+F` / `Ctrl+Alt+F` | Find in files | `Ctrl+D` | Select next occurrence |
 | `Alt+O` | Document symbols | `Alt+N` | Rename symbol |
 | `Ctrl+Shift+I` | Format document | `Ctrl+.` | Code actions |
 | `Ctrl+/` | Toggle comment | `Ctrl+Shift+D` | Duplicate line |
@@ -30,7 +30,10 @@ Fast Text uses one shared keymap across the terminal, desktop, and web frontends
 | `Alt+U` | Check for updates | `Alt+C` | Terminal panel |
 | `Alt+V` | Toggle Vim layer | `Ctrl+←/↑` `Ctrl+→/↓` | Previous / next split pane |
 | `Alt+Z` | Toggle fold at caret | `Alt+Shift+Z` | Fold all blocks |
-| `Alt+Shift+X` | Unfold all blocks | | |
+| `Alt+Shift+X` | Unfold all blocks | `Ctrl+F5` | Run active file |
+| `F5` | Debug: start / continue | `F9` | Toggle breakpoint |
+| `F10` | Step over | `F11` | Step into |
+| `Shift+F11` | Step out | `Shift+F5` | Stop debugging |
 
 A few chords are terminal-dependent (`Ctrl+Shift+<letter>`, `Ctrl+.`). Every action
 also has a palette entry and a `[keys]` id, so you can rebind it.

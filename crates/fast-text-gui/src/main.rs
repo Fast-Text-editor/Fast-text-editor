@@ -44,7 +44,7 @@ fn app_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Id of the toolbar's Find field, so `Ctrl+F` can focus it.
+/// Id of the toolbar's Find field, so `Ctrl+Shift+F` can focus it.
 fn find_input() -> egui::Id {
     egui::Id::new("fast-text-find")
 }
@@ -934,7 +934,7 @@ impl App {
         }
     }
 
-    /// The fuzzy finder overlay (`Ctrl+P`).
+    /// The fuzzy finder overlay (`Ctrl+F`).
     fn finder_window(&mut self, ctx: &egui::Context) {
         if !self.show_finder {
             return;
@@ -1113,7 +1113,7 @@ impl App {
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("Go to File… (Ctrl+P)").clicked() {
+                    if ui.button("Go to File… (Ctrl+F)").clicked() {
                         self.open_finder();
                         ui.close_menu();
                     }
@@ -1130,7 +1130,7 @@ impl App {
                     }
                     ui.separator();
                     ui.label(format!("Fast Text v{VERSION}"));
-                    ui.label("Ctrl+P  go to file");
+                    ui.label("Ctrl+F  go to file");
                     ui.label("Ctrl+Shift+C  command palette");
                     ui.label("Alt+T  next theme");
                 });

@@ -294,6 +294,14 @@ pub fn install_source(
     ));
     fs::write(&temp, source)
         .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
+    // Windows cannot rename over an existing file; in the `force` case the
+    // destination is expected to be replaced.
+    if path.exists() {
+        if let Err(error) = fs::remove_file(&path) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("could not replace {}: {error}", path.display()));
+        }
+    }
     fs::rename(&temp, &path).map_err(|error| {
         let _ = fs::remove_file(&temp);
         format!("could not install {}: {error}", path.display())

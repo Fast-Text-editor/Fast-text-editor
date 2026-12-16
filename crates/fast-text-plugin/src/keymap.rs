@@ -1,7 +1,7 @@
 //! The shared editing keymap.
 //!
 //! Every frontend (terminal, desktop, web) resolves a key press through the
-//! same [`EditorCommand`] table, so `Ctrl+S` saves and `Ctrl+P` opens the fuzzy
+//! same [`EditorCommand`] table, so `Ctrl+S` saves and `Ctrl+F` opens the fuzzy
 //! file finder whether you are in a terminal, a native window or a browser.
 //! Frontends translate their native key event into a [`KeySpec`] and call
 //! [`command_for`]; user configuration can then override any binding by name.
@@ -150,17 +150,18 @@ pub fn default_bindings() -> Vec<(KeySpec, EditorCommand)> {
         (cs('z'), Redo),
         (c('y'), Redo),
         (c('a'), SelectAll),
-        (cs('c'), CommandPalette),
+        (c('p'), CommandPalette),
         (cs('p'), CommandPalette),
+        (cs('c'), CommandPalette),
         (c('c'), Copy),
         (c('x'), Cut),
         (c('v'), Paste),
-        (c('f'), Find),
+        (c('f'), FileFinder),
+        (cs('f'), Find),
         (key(KeyName::F(3)), FindNext),
         (shift_key(KeyName::F(3)), FindPrevious),
         (c('h'), Replace),
         (c('g'), GotoLine),
-        (c('p'), FileFinder),
         (c('l'), LanguagePicker),
         (c('b'), ToggleSidebar),
         (a('c'), ToggleConsole),
@@ -228,15 +229,17 @@ mod tests {
 
     #[test]
     fn important_commands_are_bound() {
-        let finder = KeySpec::new(KeyName::Char('p'), true, false, false);
+        let finder = KeySpec::new(KeyName::Char('f'), true, false, false);
         assert_eq!(command_for(finder), Some(EditorCommand::FileFinder));
-        let palette = KeySpec::new(KeyName::Char('c'), true, false, true);
+        let palette = KeySpec::new(KeyName::Char('p'), true, false, false);
         assert_eq!(command_for(palette), Some(EditorCommand::CommandPalette));
-        let palette_alt = KeySpec::new(KeyName::Char('p'), true, false, true);
+        let palette_shift = KeySpec::new(KeyName::Char('p'), true, false, true);
         assert_eq!(
-            command_for(palette_alt),
+            command_for(palette_shift),
             Some(EditorCommand::CommandPalette)
         );
+        let find = KeySpec::new(KeyName::Char('f'), true, false, true);
+        assert_eq!(command_for(find), Some(EditorCommand::Find));
         assert_eq!(
             command_for(KeySpec::parse("ctrl+s").unwrap()),
             Some(EditorCommand::Save)
@@ -297,6 +300,10 @@ mod tests {
     fn shortcut_display_uses_the_canonical_spelling() {
         assert_eq!(
             default_shortcut(EditorCommand::FileFinder).as_deref(),
+            Some("Ctrl+F")
+        );
+        assert_eq!(
+            default_shortcut(EditorCommand::CommandPalette).as_deref(),
             Some("Ctrl+P")
         );
         assert_eq!(

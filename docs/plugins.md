@@ -32,7 +32,7 @@ Disabled plugins are remembered in `~/.config/fast-text/plugins.disabled`.
 
 > **Tip:** Some legacy terminals send the same byte for `Ctrl+M` and `Enter`. `Alt+M` works everywhere.
 
-## First-party catalog (26 plugins)
+## First-party catalog (51 plugins)
 
 All written in TextWrite and readable under `crates/fast-text-tui/plugin-catalog/`.
 
@@ -64,6 +64,9 @@ All written in TextWrite and readable under `crates/fast-text-tui/plugin-catalog
 | SQL casing | SQL keyword casing |
 | Markdown tables | Markdown table helpers |
 | Log summary | Summarize log files |
+| Merge conflicts | Keep ours/theirs/both in conflict blocks, count them |
+| Env files | Sort, quote and list the keys of `.env` files |
+| Indentation | Add/remove a level, convert tabs and spaces |
 
 See [`crates/fast-text-tui/plugin-catalog/README.md`](../crates/fast-text-tui/plugin-catalog/README.md).
 

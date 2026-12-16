@@ -641,9 +641,14 @@ mod tests {
     fn exports_the_shared_keymap() {
         let json = keybindings();
         assert!(json.contains("\"command\":\"file_finder\""), "{json}");
+        assert!(json.contains("\"key\":\"Ctrl+F\""), "{json}");
         assert!(json.contains("\"key\":\"Ctrl+P\""), "{json}");
         assert!(json.contains("\"title\":\"Save\""), "{json}");
-        assert_eq!(command_for_key("Ctrl+P").as_deref(), Some("file_finder"));
+        assert_eq!(command_for_key("Ctrl+F").as_deref(), Some("file_finder"));
+        assert_eq!(
+            command_for_key("Ctrl+P").as_deref(),
+            Some("command_palette")
+        );
         assert_eq!(
             command_title_for_key("Ctrl+Shift+C").as_deref(),
             Some("Command Palette…")

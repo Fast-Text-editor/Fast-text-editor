@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ use ratatui::style::Color;
 use unicode_width::UnicodeWidthChar;
 
 use crate::config::Config;
+use crate::debug::{DebugSession, DebugUi, DebugUpdate, Phase, Section};
 use crate::find_in_files;
 use crate::lsp::{InstallHint, LspManager};
 use crate::picker::{Picker, PickerItem, PickerOutcome};
@@ -404,6 +405,10 @@ pub enum Prompt {
     Eval {
         input: String,
     },
+    /// A debugger watch expression.
+    Watch {
+        input: String,
+    },
     /// The `:` command bar (`:w`, `:q`, `:theme …`, or a TextWrite expression).
     CommandLine {
         input: String,
@@ -456,6 +461,7 @@ impl Prompt {
             Prompt::Command { input } => Some(("Command: ".into(), input.clone())),
             Prompt::Automation { input } => Some(("Run automation: ".into(), input.clone())),
             Prompt::Eval { input } => Some(("TextWrite: ".into(), input.clone())),
+            Prompt::Watch { input } => Some(("Watch: ".into(), input.clone())),
             Prompt::CommandLine { input } => Some((":".into(), input.clone())),
             Prompt::OpenFolder { input } => Some(("Open folder: ".into(), input.clone())),
             Prompt::FindInFiles { input } => Some(("Find in files: ".into(), input.clone())),
@@ -519,6 +525,14 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "Toggle fold",
     "Fold all",
     "Unfold all",
+    "Run file",
+    "Debug: Start or Continue",
+    "Debug: Stop",
+    "Debug: Toggle Breakpoint",
+    "Debug: Step Over",
+    "Debug: Step Into",
+    "Debug: Step Out",
+    "Debug: Focus Panel",
 ];
 
 /// The optional Vim editing layer.
@@ -977,6 +991,10 @@ fn canonical(path: &Path) -> PathBuf {
 fn git_baseline(path: &Path) -> Result<(String, Option<String>), String> {
     use std::process::Command;
 
+    // Git reports canonical paths (on macOS `/var` is really `/private/var`,
+    // on Windows short names and drive-letter case differ), so resolve ours
+    // the same way before asking for the relative path.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -990,6 +1008,7 @@ fn git_baseline(path: &Path) -> Result<(String, Option<String>), String> {
         return Err("not inside a git repository".to_string());
     }
     let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
     let rel = path
         .strip_prefix(&root)
         .map_err(|_| "file is outside the git repository".to_string())?;
@@ -1109,6 +1128,8 @@ pub struct App {
     pub sidebar: Sidebar,
     /// Clickable tab-bar regions, refreshed on every draw.
     pub tab_hits: Vec<TabHit>,
+    /// Clickable Run button in the top bar, refreshed on every draw.
+    pub run_hit: Rect,
     /// Cached workspace index for the fuzzy file finder.
     pub file_finder: Option<FileFinder>,
     /// When undo snapshots were last written, for the periodic autosave.
@@ -1126,6 +1147,14 @@ pub struct App {
     pub git: crate::git::GitInfo,
     /// The open in-editor diff popup, if any.
     pub diff: Option<crate::diff::DiffView>,
+    /// The active debug session, if any.
+    pub debug: Option<crate::debug::DebugSession>,
+    /// Debug panel focus and selection state.
+    pub debug_ui: crate::debug::DebugUi,
+    /// Breakpoints per file, keyed by path (0-based lines).
+    pub breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
+    /// Debug adapters from config: the built-in registry plus overrides.
+    pub debug_adapters: Vec<crate::debug::AdapterConfig>,
     /// Hides nonessential panels for distraction-free writing.
     pub focus_mode: bool,
     /// Underlines typos in prose/comments.
@@ -1386,7 +1415,7 @@ impl App {
                     "//\n",
                     "// Alt+H help   Ctrl+S save\n",
                     "// Ctrl+O open  Ctrl+Q quit\n",
-                    "// Ctrl+P files Ctrl+Shift+C\n",
+                    "// Ctrl+F files Ctrl+P palette\n",
                     "// Ctrl+L lang  Ctrl+T theme\n",
                     "// Alt+R run    Alt+C term\n",
                     "//\n",
@@ -1476,6 +1505,7 @@ impl App {
             pending: VecDeque::new(),
             sidebar,
             tab_hits: Vec::new(),
+            run_hit: Rect::default(),
             file_finder: None,
             last_persist: Instant::now(),
             in_hook: false,
@@ -1489,6 +1519,10 @@ impl App {
             find_results: Vec::new(),
             git: crate::git::GitInfo::default(),
             diff: None,
+            debug: None,
+            debug_ui: crate::debug::DebugUi::default(),
+            breakpoints: BTreeMap::new(),
+            debug_adapters: crate::debug::default_adapters(),
             focus_mode: false,
             spell_check: false,
             recording: None,
@@ -1869,6 +1903,9 @@ impl App {
             self.terminal_error = None;
         }
         self.keybindings = key_map;
+        let (debug_adapters, debug_warnings) = crate::debug::adapters(&config.debug);
+        self.debug_adapters = debug_adapters;
+        warnings.extend(debug_warnings);
         self.config_path = config.path.clone();
         self.update_checks_enabled = config.check_updates && env_update_checks_enabled();
         warnings
@@ -2273,6 +2310,43 @@ impl App {
             }
             "Unfold all" => {
                 self.unfold_all();
+                true
+            }
+            "Run file" => {
+                self.run_active_file();
+                true
+            }
+            "Debug: Start or Continue" => {
+                self.start_or_continue_debug();
+                true
+            }
+            "Debug: Stop" => {
+                self.stop_debug();
+                true
+            }
+            "Debug: Toggle Breakpoint" => {
+                self.toggle_breakpoint();
+                true
+            }
+            "Debug: Step Over" => {
+                self.debug_step(DebugSession::next);
+                true
+            }
+            "Debug: Step Into" => {
+                self.debug_step(DebugSession::step_in);
+                true
+            }
+            "Debug: Step Out" => {
+                self.debug_step(DebugSession::step_out);
+                true
+            }
+            "Debug: Focus Panel" => {
+                if self.debug.is_some() {
+                    self.debug_ui.open = true;
+                    self.debug_ui.focus = true;
+                } else {
+                    self.set_error("No debug session");
+                }
                 true
             }
             _ => {
@@ -2982,6 +3056,7 @@ impl App {
     /// freshly published diagnostics.
     pub fn tick(&mut self) {
         self.poll_terminal();
+        self.poll_debug();
         self.poll_update_events();
         self.poll_lsp_install_events();
         self.run_pending();
@@ -4450,6 +4525,11 @@ impl App {
     }
 
     fn click_editor(&mut self, column: u16, row: u16, modifiers: KeyModifiers) -> bool {
+        // The Run button in the top bar.
+        if rect_contains(self.run_hit, column, row) {
+            self.run_active_file();
+            return true;
+        }
         // The plugin manager is modal: it takes every click while open.
         if self.plugin_manager.is_open() {
             if let Some(index) = self.plugin_manager.row_at(column, row) {
@@ -4577,6 +4657,306 @@ impl App {
                 input: String::new(),
             };
         }
+    }
+
+    // --- Running the active file -------------------------------------------
+
+    /// Runs the active buffer with its language's compiler or interpreter and
+    /// shows the captured output in the terminal panel.
+    ///
+    /// TextWrite buffers (`.tw`/`.ft`) run inside the editor so their actions
+    /// apply to the open document; everything else runs as a shell command.
+    pub fn run_active_file(&mut self) {
+        let Some(path) = self.editor().doc.path().map(PathBuf::from) else {
+            self.set_error("Save the buffer first: Run needs a file on disk");
+            return;
+        };
+        if self.editor().doc.is_dirty() {
+            self.save();
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if ext == "tw" || ext == "ft" {
+            let ctx = self.plugin_context();
+            match self.scripts.run_file(&path.to_string_lossy(), &ctx) {
+                Ok(actions) => {
+                    self.apply_actions(actions);
+                    self.set_message(format!("Ran {}", path.display()));
+                }
+                Err(e) => self.set_error(format!("Run failed: {e}")),
+            }
+            return;
+        }
+
+        let Some(command) = crate::run::command_for(&path, self.sidebar.root()) else {
+            self.set_error(format!("No run command for {}", path.display()));
+            return;
+        };
+        match crate::run::execute(&command) {
+            Ok(output) => {
+                self.console_visible = true;
+                self.console_output
+                    .push(format!("── run: {} ──", command.line));
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    self.console_output.push(line.to_string());
+                }
+                for line in String::from_utf8_lossy(&output.stderr).lines() {
+                    self.console_output.push(line.to_string());
+                }
+                let code = output.status.code().unwrap_or(-1);
+                if !output.status.success() {
+                    self.console_output.push(format!("(exit code: {code})"));
+                }
+                self.terminal_scroll = 0;
+                if output.status.success() {
+                    self.set_message(format!("Ran {} ({})", command.label, path.display()));
+                } else {
+                    self.set_error(format!("{} exited with code {code}", command.label));
+                }
+            }
+            Err(e) => self.set_error(format!("Run failed: {e}")),
+        }
+    }
+
+    // --- Debugging ---------------------------------------------------------
+
+    /// `F5`: starts a session for the active file, or continues/pauses the
+    /// existing one.
+    pub fn start_or_continue_debug(&mut self) {
+        if let Some(session) = self.debug.as_mut() {
+            if !session.is_terminated() {
+                match session.phase {
+                    Phase::Stopped => session.continue_(),
+                    Phase::Running => session.pause(),
+                    _ => {}
+                }
+                self.debug_ui.open = true;
+                return;
+            }
+        }
+        if self.debug.as_ref().is_some_and(DebugSession::is_terminated) {
+            self.debug = None;
+        }
+        let Some(path) = self.editor().doc.path().map(PathBuf::from) else {
+            self.set_error("Save the buffer first: Debug needs a file on disk");
+            return;
+        };
+        let root = self.sidebar.root().to_path_buf();
+        let Some(adapter) = crate::debug::resolve_adapter(&path, &self.debug_adapters).cloned()
+        else {
+            self.set_error(format!(
+                "No debug adapter configured for {}",
+                path.display()
+            ));
+            return;
+        };
+        match DebugSession::launch(&adapter, &path, &root, &self.breakpoints, false) {
+            Ok(session) => {
+                self.debug = Some(session);
+                self.debug_ui = DebugUi {
+                    open: true,
+                    ..Default::default()
+                };
+                self.set_message(format!("Debug: starting {}", adapter.name));
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    /// `Shift+F5`: ends the session and closes the panel.
+    pub fn stop_debug(&mut self) {
+        if let Some(mut session) = self.debug.take() {
+            session.disconnect();
+            self.debug_ui.open = false;
+            self.debug_ui.focus = false;
+            self.set_message("Debug session stopped");
+        }
+    }
+
+    /// `F9`: toggles a breakpoint on the caret line and tells the adapter.
+    pub fn toggle_breakpoint(&mut self) {
+        let Some(path) = self.editor().doc.path().map(PathBuf::from) else {
+            self.set_error("Breakpoints need a file on disk");
+            return;
+        };
+        let line = self.editor().doc.cursor_position().line;
+        let now_set;
+        {
+            let entry = self.breakpoints.entry(path.clone()).or_default();
+            if entry.contains(&line) {
+                entry.remove(&line);
+                now_set = false;
+            } else {
+                entry.insert(line);
+                now_set = true;
+            }
+        }
+        let lines = self.breakpoints.get(&path).cloned().unwrap_or_default();
+        if lines.is_empty() {
+            self.breakpoints.remove(&path);
+        }
+        if let Some(session) = self.debug.as_mut() {
+            session.set_breakpoints(&path, lines);
+        }
+        self.set_message(format!(
+            "Breakpoint {} at {}:{}",
+            if now_set { "set" } else { "cleared" },
+            path.display(),
+            line + 1
+        ));
+    }
+
+    /// Whether the buffer at `editor` has a breakpoint on `line`.
+    pub fn breakpoint_at(&self, editor: usize, line: usize) -> bool {
+        self.editors
+            .get(editor)
+            .and_then(|e| e.doc.path())
+            .and_then(|path| self.breakpoints.get(path))
+            .is_some_and(|lines| lines.contains(&line))
+    }
+
+    /// Applies a stepping/continuation method to the live session.
+    fn debug_step(&mut self, step: fn(&mut DebugSession)) {
+        if let Some(session) = self.debug.as_mut() {
+            step(session);
+            self.debug_ui.open = true;
+        }
+    }
+
+    /// Drains adapter messages once per event-loop tick.
+    fn poll_debug(&mut self) {
+        let Some(session) = self.debug.as_mut() else {
+            return;
+        };
+        let updates = session.poll();
+        let stop_reason = session.stop_reason.clone();
+        if updates.is_empty() {
+            return;
+        }
+        for update in updates {
+            match update {
+                DebugUpdate::Output(text) => {
+                    for line in text.lines() {
+                        self.console_output.push(line.to_string());
+                    }
+                }
+                DebugUpdate::SourceJump { path, line } => {
+                    self.open_and_jump(&path, line, 0);
+                }
+                DebugUpdate::Stopped => {
+                    self.debug_ui.open = true;
+                    let reason = if stop_reason.is_empty() {
+                        "stopped".to_string()
+                    } else {
+                        format!("paused: {stop_reason}")
+                    };
+                    self.set_message(reason);
+                }
+                DebugUpdate::Continued => self.set_message("Debug: running"),
+                DebugUpdate::Terminated => self.set_message("Debug session ended"),
+                DebugUpdate::Error(text) => self.set_error(text),
+            }
+        }
+        self.clamp_debug_ui();
+    }
+
+    fn clamp_debug_ui(&mut self) {
+        if let Some(session) = self.debug.as_ref() {
+            self.debug_ui.clamp(session);
+        }
+    }
+
+    fn debug_move(&mut self, delta: isize) {
+        let section = self.debug_ui.section;
+        let len = self
+            .debug
+            .as_ref()
+            .map(|s| crate::debug::row_count(s, section))
+            .unwrap_or(0);
+        self.debug_ui.move_selection(section, delta, len);
+    }
+
+    /// Activates the selected row of the focused section.
+    fn debug_activate(&mut self) {
+        let section = self.debug_ui.section;
+        let selected = self.debug_ui.selected(section);
+        match section {
+            Section::Threads => {
+                if let Some(session) = self.debug.as_mut() {
+                    session.select_thread(selected);
+                }
+            }
+            Section::Stack => {
+                if let Some(session) = self.debug.as_mut() {
+                    session.select_frame(selected);
+                    if let Some(DebugUpdate::SourceJump { path, line }) =
+                        session.jump_to_selected_frame()
+                    {
+                        self.open_and_jump(&path, line, 0);
+                    }
+                }
+            }
+            Section::Variables => {
+                if let Some(session) = self.debug.as_mut() {
+                    session.toggle_variable(selected);
+                }
+            }
+            Section::Watches => {
+                if let Some(session) = self.debug.as_mut() {
+                    session.evaluate_watches();
+                }
+            }
+            Section::Registers => {}
+            Section::Disassembly => {
+                let jump = self.debug.as_ref().and_then(|session| {
+                    let row = session.disassembly.get(selected)?;
+                    let path = row.location.clone()?;
+                    let line = row.line?;
+                    Some((path, line))
+                });
+                if let Some((path, line)) = jump {
+                    self.open_and_jump(&path, line.saturating_sub(1), 0);
+                }
+            }
+        }
+        self.clamp_debug_ui();
+    }
+
+    /// Keys while the debug panel has focus.
+    fn handle_debug_key(&mut self, key: KeyEvent) -> bool {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.debug_ui.focus = false,
+            KeyCode::Tab if shift => self.debug_ui.section = self.debug_ui.section.prev(),
+            KeyCode::Tab => self.debug_ui.section = self.debug_ui.section.next(),
+            KeyCode::Up | KeyCode::Char('k') => self.debug_move(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.debug_move(1),
+            KeyCode::Enter | KeyCode::Char(' ') => self.debug_activate(),
+            KeyCode::Char('w') => {
+                self.prompt = Prompt::Watch {
+                    input: String::new(),
+                };
+            }
+            KeyCode::Char('x') if self.debug_ui.section == Section::Watches => {
+                let index = self.debug_ui.selected(Section::Watches);
+                if let Some(session) = self.debug.as_mut() {
+                    session.remove_watch(index);
+                }
+                self.clamp_debug_ui();
+            }
+            KeyCode::F(5) if shift => self.stop_debug(),
+            KeyCode::F(5) => self.start_or_continue_debug(),
+            KeyCode::F(9) => self.toggle_breakpoint(),
+            KeyCode::F(10) => self.debug_step(DebugSession::next),
+            KeyCode::F(11) if shift => self.debug_step(DebugSession::step_out),
+            KeyCode::F(11) => self.debug_step(DebugSession::step_in),
+            _ => {}
+        }
+        true
     }
 
     // --- Clipboard ---------------------------------------------------------
@@ -4954,6 +5334,9 @@ impl App {
             self.handle_prompt_key(key);
             return true;
         }
+        if self.debug_ui.focus {
+            return self.handle_debug_key(key);
+        }
         if self.console_visible {
             self.handle_console_key(key);
             return true;
@@ -5168,6 +5551,15 @@ impl App {
             }
             Prompt::Automation { input } => self.run_automation(&input),
             Prompt::Eval { input } => self.eval_script(&input),
+            Prompt::Watch { input } => {
+                let expression = input.trim().to_string();
+                if !expression.is_empty() {
+                    if let Some(session) = self.debug.as_mut() {
+                        session.add_watch(expression);
+                    }
+                    self.debug_ui.open = true;
+                }
+            }
             Prompt::CommandLine { input } => self.run_command_line(&input),
             Prompt::OpenFolder { input } => self.open_folder(input.trim()),
             Prompt::InstallPlugin { input } => self.install_plugin(input.trim()),
@@ -5266,7 +5658,7 @@ impl App {
             return true;
         }
         if ctrl && shift && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F')) {
-            self.prompt = Prompt::FindInFiles {
+            self.prompt = Prompt::Find {
                 input: self.last_search.clone().unwrap_or_default(),
             };
             return true;
@@ -5356,7 +5748,9 @@ impl App {
                     return true;
                 }
                 KeyCode::Char('p') | KeyCode::Char('P') => {
-                    self.open_file_finder();
+                    self.prompt = Prompt::Command {
+                        input: String::new(),
+                    };
                     return true;
                 }
                 KeyCode::Char('e') => {
@@ -5369,10 +5763,14 @@ impl App {
                     self.trigger_completion();
                     return true;
                 }
-                KeyCode::Char('f') => {
-                    self.prompt = Prompt::Find {
+                KeyCode::Char('f') if alt => {
+                    self.prompt = Prompt::FindInFiles {
                         input: self.last_search.clone().unwrap_or_default(),
                     };
+                    return true;
+                }
+                KeyCode::Char('f') => {
+                    self.open_file_finder();
                     return true;
                 }
                 KeyCode::Char('h') => {
@@ -5530,7 +5928,13 @@ impl App {
                 }
             }
             KeyCode::F(4) => self.find_next(SearchDirection::Backward),
-            KeyCode::F(5) => self.show_hover(),
+            KeyCode::F(5) if ctrl => self.run_active_file(),
+            KeyCode::F(5) if shift => self.stop_debug(),
+            KeyCode::F(5) => self.start_or_continue_debug(),
+            KeyCode::F(9) => self.toggle_breakpoint(),
+            KeyCode::F(10) => self.debug_step(DebugSession::next),
+            KeyCode::F(11) if shift => self.debug_step(DebugSession::step_out),
+            KeyCode::F(11) => self.debug_step(DebugSession::step_in),
             KeyCode::F(6) => self.toggle_macro_recording(),
             KeyCode::F(7) => self.replay_last_macro(),
             KeyCode::F(12) => self.goto_definition(),
@@ -5543,6 +5947,7 @@ impl App {
                     input: self.last_search.clone().unwrap_or_default(),
                 }
             }
+            KeyCode::Char('k') if alt => self.show_hover(),
             KeyCode::Char('o') if alt => self.show_document_symbols(),
             KeyCode::Char('n') if alt => self.open_rename_prompt(),
             KeyCode::Char('z') if alt => self.toggle_fold(),
@@ -5848,6 +6253,7 @@ fn prompt_input_mut(prompt: &mut Prompt) -> Option<&mut String> {
         | Prompt::Command { input }
         | Prompt::Automation { input }
         | Prompt::Eval { input }
+        | Prompt::Watch { input }
         | Prompt::CommandLine { input }
         | Prompt::FindInFiles { input }
         | Prompt::Rename { input }
@@ -6185,7 +6591,7 @@ mod tests {
         assert_eq!(restored.editors[1].doc.cursor(), 4);
         assert_eq!(restored.editors[1].doc.path(), Some(b.as_path()));
         assert_eq!(restored.panes.leaves(), vec![0, 1]);
-        assert_eq!(restored.sidebar.root(), dir.as_path());
+        assert_eq!(restored.sidebar.root(), canonical(&dir).as_path());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6426,13 +6832,41 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_p_opens_the_fuzzy_file_finder() {
+    fn ctrl_f_opens_the_fuzzy_file_finder() {
         let mut app = empty_app();
-        app.handle_key(ctrl('p'));
+        app.handle_key(ctrl('f'));
         assert!(matches!(app.prompt, Prompt::FileFinder { .. }));
         assert!(app.file_finder.is_some());
         app.handle_key(key(KeyCode::Esc));
         assert!(matches!(app.prompt, Prompt::None));
+    }
+
+    #[test]
+    fn ctrl_p_opens_the_command_palette() {
+        let mut app = empty_app();
+        app.handle_key(ctrl('p'));
+        assert!(matches!(app.prompt, Prompt::Command { .. }));
+    }
+
+    #[test]
+    fn ctrl_shift_f_opens_find() {
+        let mut app = empty_app();
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('f'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ));
+        assert!(matches!(app.prompt, Prompt::Find { .. }));
+    }
+
+    #[test]
+    fn debugging_without_a_file_reports_an_error() {
+        let mut app = empty_app();
+        app.handle_key(key(KeyCode::F(5)));
+        assert!(app.is_error);
+        assert!(app
+            .message
+            .unwrap_or_default()
+            .contains("Save the buffer first"));
     }
 
     #[test]
@@ -7110,7 +7544,8 @@ mod tests {
 
     #[test]
     fn install_prompt_is_committed() {
-        let dir = std::env::temp_dir().join(format!("ft-tui-prompt-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ft-tui-install-prompt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("prompted.tw");
@@ -7367,7 +7802,7 @@ mod tests {
 
     #[test]
     fn a_user_binding_beats_the_built_in_one() {
-        // Ctrl+Shift+C normally opens the palette; the config steals it.
+        // Ctrl+P normally opens the palette; the config steals it.
         let mut app = app_with("[keys]\n\"ctrl+p\" = \"toggle_sidebar\"\n");
         assert!(!app.sidebar.visible());
         app.handle_key(ctrl('p'));

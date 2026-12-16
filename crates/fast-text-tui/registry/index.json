@@ -476,6 +476,39 @@
         "text"
       ],
       "url": "https://raw.githubusercontent.com/Fast-Text-editor/Fast-text-editor/main/crates/fast-text-tui/plugin-catalog/text_wrap.tw"
+    },
+    {
+      "name": "git-conflict",
+      "file": "git_conflict.tw",
+      "title": "Merge conflicts",
+      "tags": [
+        "git",
+        "merge",
+        "conflict"
+      ],
+      "url": "https://raw.githubusercontent.com/Fast-Text-editor/Fast-text-editor/main/crates/fast-text-tui/plugin-catalog/git_conflict.tw"
+    },
+    {
+      "name": "env-file",
+      "file": "env_file.tw",
+      "title": "Env files",
+      "tags": [
+        "env",
+        "dotenv",
+        "config"
+      ],
+      "url": "https://raw.githubusercontent.com/Fast-Text-editor/Fast-text-editor/main/crates/fast-text-tui/plugin-catalog/env_file.tw"
+    },
+    {
+      "name": "indent",
+      "file": "indent.tw",
+      "title": "Indentation",
+      "tags": [
+        "indent",
+        "tabs",
+        "spaces"
+      ],
+      "url": "https://raw.githubusercontent.com/Fast-Text-editor/Fast-text-editor/main/crates/fast-text-tui/plugin-catalog/indent.tw"
     }
   ]
 }

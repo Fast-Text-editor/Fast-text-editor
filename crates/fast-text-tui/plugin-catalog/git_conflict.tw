@@ -1,0 +1,98 @@
+# Merge-conflict resolution for Fast Text — a TextWrite plugin.
+#
+# Rewrites conflict markers in the selection (or the whole document), keeping
+# one side or both. The diff3 base section (`|||||||`) is always dropped.
+
+fn gc_text() {
+    if has_selection {
+        return selected_text
+    }
+    return document_text
+}
+
+fn gc_apply(mode) {
+    let source = gc_text()
+    let input = lines(source)
+    if len(input) == 0 {
+        message("Nothing to resolve")
+        return
+    }
+    let out = []
+    let state = "normal"
+    let conflicts = 0
+    for line in input {
+        if starts_with(line, "<<<<<<<") {
+            state = "ours"
+            conflicts += 1
+            continue
+        }
+        if state == "ours" and starts_with(line, "|||||||") {
+            state = "base"
+            continue
+        }
+        if state != "normal" and starts_with(line, "=======") {
+            state = "theirs"
+            continue
+        }
+        if state != "normal" and starts_with(line, ">>>>>>>") {
+            state = "normal"
+            continue
+        }
+        if state == "ours" {
+            if mode == "ours" or mode == "both" {
+                push(out, line)
+            }
+        } else if state == "base" {
+            # the common ancestor is never kept
+        } else if state == "theirs" {
+            if mode == "theirs" or mode == "both" {
+                push(out, line)
+            }
+        } else {
+            push(out, line)
+        }
+    }
+    if conflicts == 0 {
+        message("No conflict markers found")
+        return
+    }
+    let text = join(out, "\n")
+    if ends_with(source, "\n") {
+        text = text + "\n"
+    }
+    if has_selection {
+        delete_selection()
+    } else {
+        select_all()
+        delete_selection()
+    }
+    insert(text)
+    message("Resolved " + str(conflicts) + " conflict(s)")
+}
+
+fn gc_ours() {
+    gc_apply("ours")
+}
+
+fn gc_theirs() {
+    gc_apply("theirs")
+}
+
+fn gc_both() {
+    gc_apply("both")
+}
+
+fn gc_count() {
+    let n = 0
+    for line in lines(gc_text()) {
+        if starts_with(line, "<<<<<<<") {
+            n += 1
+        }
+    }
+    message(str(n) + " conflict(s) in this buffer")
+}
+
+command_with_desc("Conflicts: keep ours", "Resolve conflicts keeping the current side", "gc_ours")
+command_with_desc("Conflicts: keep theirs", "Resolve conflicts keeping the incoming side", "gc_theirs")
+command_with_desc("Conflicts: keep both", "Resolve conflicts keeping both sides", "gc_both")
+command_with_desc("Conflicts: count", "Report how many conflict blocks the buffer has", "gc_count")

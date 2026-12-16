@@ -326,6 +326,24 @@ pub const CATALOG: &[CatalogPlugin] = &[
         description: "Wrap selections in Markdown bold, italic, code, and strikethrough",
         source: include_str!("../plugin-catalog/text_wrap.tw"),
     },
+    CatalogPlugin {
+        file_name: "git_conflict.tw",
+        title: "Merge conflicts",
+        description: "Keep ours, theirs or both in conflict blocks, and count them",
+        source: include_str!("../plugin-catalog/git_conflict.tw"),
+    },
+    CatalogPlugin {
+        file_name: "env_file.tw",
+        title: "Env files",
+        description: "Sort, quote and list the keys of .env files",
+        source: include_str!("../plugin-catalog/env_file.tw"),
+    },
+    CatalogPlugin {
+        file_name: "indent.tw",
+        title: "Indentation",
+        description: "Add or remove a level of indentation, convert tabs and spaces",
+        source: include_str!("../plugin-catalog/indent.tw"),
+    },
 ];
 
 /// The catalog entry with this file name, if any.
@@ -680,6 +698,57 @@ mod tests {
         );
         assert!(actions_for("Status: restore default", &ctx)
             .contains(&fast_text_plugin::EditorAction::SetStatus(None)));
+    }
+
+    #[test]
+    fn the_conflict_plugin_keeps_the_chosen_side() {
+        let source = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\nb\n";
+        assert_eq!(
+            run_with_selection("Conflicts: keep ours", source),
+            "a\nours\nb\n"
+        );
+        assert_eq!(
+            run_with_selection("Conflicts: keep theirs", source),
+            "a\ntheirs\nb\n"
+        );
+        assert_eq!(
+            run_with_selection("Conflicts: keep both", source),
+            "a\nours\ntheirs\nb\n"
+        );
+        // Without markers nothing is inserted (the buffer stays untouched).
+        assert_eq!(run_with_selection("Conflicts: keep ours", "plain"), "");
+    }
+
+    #[test]
+    fn the_env_plugin_sorts_and_quotes() {
+        assert_eq!(
+            run_with_selection("Env: sort keys", "B=2\n# note\nA=1"),
+            "A=1\nB=2\n# note"
+        );
+        assert_eq!(
+            run_with_selection("Env: quote values", "A=hello world\nB=\"done\""),
+            "A=\"hello world\"\nB=\"done\""
+        );
+    }
+
+    #[test]
+    fn the_indent_plugin_adds_and_removes_a_level() {
+        assert_eq!(
+            run_with_selection("Indent: add", "a\n\nb"),
+            "    a\n\n    b"
+        );
+        assert_eq!(
+            run_with_selection("Indent: remove", "    a\n\tb\nc"),
+            "a\nb\nc"
+        );
+        assert_eq!(
+            run_with_selection("Indent: tabs to spaces", "\ta\n  b"),
+            "    a\n  b"
+        );
+        assert_eq!(
+            run_with_selection("Indent: spaces to tabs", "        a\n  b"),
+            "\t\ta\n  b"
+        );
     }
 
     #[test]

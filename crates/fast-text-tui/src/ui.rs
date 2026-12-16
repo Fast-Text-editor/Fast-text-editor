@@ -11,6 +11,7 @@ use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, EditorHit, PaneLayout, Prompt, SplitDirection, TabHit};
+use crate::debug::Section;
 use crate::plugin_manager::ManagerTab;
 use crate::terminal::Cell;
 
@@ -125,6 +126,10 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
 
     if app.diff.is_some() {
         draw_diff(app, frame, area);
+    }
+
+    if app.debug_ui.open && app.debug.is_some() && app.diff.is_none() {
+        draw_debug_panel(app, frame, area);
     }
 
     if app.show_help {
@@ -807,35 +812,42 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
             .path()
             .and_then(|p| app.git.marks_for(p))
             .and_then(|m| m.get(&line_idx).copied());
-        let (marker, marker_style) = match &diag {
-            Some(d) => {
-                let ch = match d.severity() {
-                    Severity::Error => "E",
-                    Severity::Warning => "W",
-                    Severity::Information | Severity::Hint => "i",
-                };
-                (
-                    ch.to_string(),
-                    Style::default()
-                        .fg(severity_color(app, d.severity()))
-                        .bg(row_bg)
-                        .add_modifier(Modifier::BOLD),
-                )
-            }
-            None => match git_mark {
-                Some(m) => {
-                    let color = match m {
-                        crate::git::GitMark::Added => app.theme.status_accent,
-                        crate::git::GitMark::Modified => app.theme.warning,
-                        crate::git::GitMark::Deleted => app.theme.error,
+        let (marker, marker_style) = if app.breakpoint_at(app.active, line_idx) {
+            (
+                "●".to_string(),
+                Style::default().fg(app.theme.error).bg(row_bg),
+            )
+        } else {
+            match &diag {
+                Some(d) => {
+                    let ch = match d.severity() {
+                        Severity::Error => "E",
+                        Severity::Warning => "W",
+                        Severity::Information | Severity::Hint => "i",
                     };
                     (
-                        m.as_char().to_string(),
-                        Style::default().fg(color).bg(row_bg),
+                        ch.to_string(),
+                        Style::default()
+                            .fg(severity_color(app, d.severity()))
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
                     )
                 }
-                None => (" ".to_string(), Style::default().bg(row_bg)),
-            },
+                None => match git_mark {
+                    Some(m) => {
+                        let color = match m {
+                            crate::git::GitMark::Added => app.theme.status_accent,
+                            crate::git::GitMark::Modified => app.theme.warning,
+                            crate::git::GitMark::Deleted => app.theme.error,
+                        };
+                        (
+                            m.as_char().to_string(),
+                            Style::default().fg(color).bg(row_bg),
+                        )
+                    }
+                    None => (" ".to_string(), Style::default().bg(row_bg)),
+                },
+            }
         };
         frame
             .buffer_mut()
@@ -1267,14 +1279,15 @@ fn draw_help(app: &App, frame: &mut Frame, area: Rect) {
         Line::from(" Ctrl+O  Open file      Ctrl+N  New buffer"),
         Line::from(" Ctrl+W  Close buffer   Ctrl+Q  Quit"),
         Line::from(" Ctrl+Z  Undo          Ctrl+Y  Redo"),
-        Line::from(" Ctrl+F  Find          F3/Shift+F3  Find next/prev"),
+        Line::from(" Ctrl+Shift+F  Find    F3/Shift+F3  Find next/prev"),
+        Line::from(" Ctrl+F  Files         Ctrl+P  Command palette"),
         Line::from(" Ctrl+H  Replace       Ctrl+G  Go to line"),
         Line::from(" Ctrl+L  Language      Ctrl+A  Select all"),
         Line::from(" Ctrl+X/C/V  Cut/Copy/Paste"),
         Line::from(" Ctrl+P  Fuzzy file finder"),
         Line::from(" Ctrl+Shift+C  Command palette"),
         Line::from(" Ctrl+E  Eval TextWrite"),
-        Line::from(" Ctrl+Space  Complete   F5  Hover   F12  Definition"),
+        Line::from(" Ctrl+Space  Complete   Alt+K  Hover   F12  Definition"),
         Line::from(" Ctrl+T  Toggle theme  Esc     Clear selection"),
         Line::from(" Ctrl+B  Explorer      Shift+Ctrl+O  Folder"),
         Line::from(" Ctrl+M / Alt+M  Manage plugins"),
@@ -1288,6 +1301,8 @@ fn draw_help(app: &App, frame: &mut Frame, area: Rect) {
         Line::from(" Shift+Arrows  Select  Alt+←/→  Word move"),
         Line::from(" Alt+↑/↓  Move line   Alt+Shift+↑/↓  Add cursors"),
         Line::from(" Alt+Z  Fold   Alt+Shift+Z  Fold all   Alt+Shift+X  Unfold all"),
+        Line::from(" F5  Debug/Continue   F9  Breakpoint   F10/F11  Step over/into"),
+        Line::from(" Shift+F11  Step out   Shift+F5  Stop   Ctrl+F5  Run file"),
         Line::from(" Palette: Git: Diff file — Tab unified/side-by-side, [ ] resize"),
         Line::from(" Ctrl+D  Select next occurrence"),
         Line::from(" Ctrl+/  Comment   Shift+Ctrl+D  Duplicate line"),
@@ -2335,6 +2350,307 @@ fn draw_plugin_details(app: &App, frame: &mut Frame, area: Rect) {
     );
 }
 
+/// The floating debugger panel on the right edge of the screen.
+fn draw_debug_panel(app: &mut App, frame: &mut Frame, area: Rect) {
+    let Some(session) = app.debug.as_ref() else {
+        return;
+    };
+    let width = 58.min(area.width.saturating_sub(2));
+    if width < 24 || area.height < 8 {
+        return;
+    }
+    let rect = Rect::new(
+        area.x + area.width - width,
+        area.y + 1,
+        width,
+        area.height.saturating_sub(2),
+    );
+    frame.render_widget(Clear, rect);
+
+    let focused = app.debug_ui.focus;
+    let border = if focused {
+        app.theme.status_accent
+    } else {
+        app.theme.gutter
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(app.theme.status_bg))
+        .title(Span::styled(
+            format!(
+                " Debug · {} · {} ",
+                session.adapter_name,
+                session.phase.label()
+            ),
+            Style::default()
+                .fg(app.theme.status_accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height < 2 {
+        return;
+    }
+
+    let (lines, selected_line) = debug_lines(app);
+    let height = inner.height as usize;
+    let scroll = &mut app.debug_ui.scroll;
+    if selected_line < *scroll as usize {
+        *scroll = selected_line as u16;
+    } else if selected_line >= *scroll as usize + height {
+        *scroll = (selected_line + 1 - height) as u16;
+    }
+    let max_scroll = lines.len().saturating_sub(height) as u16;
+    if *scroll > max_scroll {
+        *scroll = max_scroll;
+    }
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(1)])
+        .split(inner);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((*scroll, 0))
+            .style(Style::default().bg(app.theme.status_bg)),
+        rows[0],
+    );
+    let hint = if app.debug_ui.section == Section::Watches {
+        " Tab section · Enter eval · w watch · x remove · F5/F10/F11 step · q close "
+    } else {
+        " Tab section · Enter open · w watch · F5/F10/F11 step · q close "
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            hint,
+            Style::default()
+                .fg(app.theme.gutter)
+                .bg(app.theme.status_bg),
+        ))),
+        rows[1],
+    );
+}
+
+/// Rows of the debug panel, plus the index of the selected row.
+fn debug_lines(app: &App) -> (Vec<Line<'static>>, usize) {
+    let Some(session) = app.debug.as_ref() else {
+        return (Vec::new(), 0);
+    };
+    let ui = &app.debug_ui;
+    let theme = &app.theme;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut selected_line = 0usize;
+
+    let header = |lines: &mut Vec<Line<'static>>, section: Section, count: usize| {
+        let active = ui.section == section;
+        let style = if active {
+            Style::default()
+                .fg(theme.status_accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.gutter)
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {} ({count})", section.title()),
+            style,
+        )));
+    };
+    let row = |lines: &mut Vec<Line<'static>>, selected: bool, text: String, color: Color| {
+        let style = if selected {
+            Style::default()
+                .bg(theme.selection)
+                .fg(theme.foreground)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(color)
+        };
+        lines.push(Line::from(Span::styled(text, style)));
+    };
+
+    // Threads.
+    let section = Section::Threads;
+    header(&mut lines, section, session.threads.len());
+    if session.threads.is_empty() {
+        row(&mut lines, false, "   (none)".to_string(), theme.gutter);
+    }
+    for (i, thread) in session.threads.iter().enumerate() {
+        let selected = ui.section == section && ui.selected(section) == i;
+        if selected {
+            selected_line = lines.len();
+        }
+        let marker = if Some(thread.id) == session.thread_id {
+            "▶"
+        } else {
+            " "
+        };
+        row(
+            &mut lines,
+            selected,
+            format!("  {marker} {}", thread.name),
+            theme.foreground,
+        );
+    }
+
+    // Call stack.
+    let section = Section::Stack;
+    header(&mut lines, section, session.frames.len());
+    if session.frames.is_empty() {
+        row(&mut lines, false, "   (none)".to_string(), theme.gutter);
+    }
+    for (i, frame) in session.frames.iter().enumerate() {
+        let selected = ui.section == section && ui.selected(section) == i;
+        if selected {
+            selected_line = lines.len();
+        }
+        let marker = if i == session.frame_index { "▶" } else { " " };
+        let location = frame.location().unwrap_or_default();
+        row(
+            &mut lines,
+            selected,
+            format!("  {marker} {}  {}", frame.name, location),
+            theme.foreground,
+        );
+    }
+
+    // Variables tree.
+    let section = Section::Variables;
+    header(&mut lines, section, session.variables.len());
+    if session.variables.is_empty() {
+        row(&mut lines, false, "   (none)".to_string(), theme.gutter);
+    }
+    let mut last_scope: Option<usize> = None;
+    for (i, node) in session.variables.iter().enumerate() {
+        if node.depth == 0 && last_scope != Some(node.scope) {
+            last_scope = Some(node.scope);
+            let name = session
+                .scopes
+                .get(node.scope)
+                .map(|s| s.name.as_str())
+                .unwrap_or("Variables");
+            lines.push(Line::from(Span::styled(
+                format!("   [{name}]"),
+                Style::default().fg(theme.tab_active),
+            )));
+        }
+        let selected = ui.section == section && ui.selected(section) == i;
+        if selected {
+            selected_line = lines.len();
+        }
+        let marker = if node.expanded {
+            "▾"
+        } else if node.variable.variables_reference > 0 {
+            "▸"
+        } else {
+            " "
+        };
+        let indent = "  ".repeat(node.depth + 1);
+        let type_hint = node
+            .variable
+            .type_name
+            .as_ref()
+            .map(|t| format!("  ({t})"))
+            .unwrap_or_default();
+        row(
+            &mut lines,
+            selected,
+            format!(
+                "{indent}{marker} {} = {}{type_hint}",
+                node.variable.name, node.variable.value
+            ),
+            theme.foreground,
+        );
+    }
+
+    // Watches.
+    let section = Section::Watches;
+    header(&mut lines, section, session.watches.len());
+    if session.watches.is_empty() {
+        row(
+            &mut lines,
+            false,
+            "   (press w to add one)".to_string(),
+            theme.gutter,
+        );
+    }
+    for (i, watch) in session.watches.iter().enumerate() {
+        let selected = ui.section == section && ui.selected(section) == i;
+        if selected {
+            selected_line = lines.len();
+        }
+        let value = watch
+            .value
+            .as_deref()
+            .or(watch.error.as_deref())
+            .unwrap_or("<not evaluated>");
+        let color = if watch.error.is_some() {
+            theme.error
+        } else {
+            theme.foreground
+        };
+        row(
+            &mut lines,
+            selected,
+            format!("   {} = {value}", watch.expression),
+            color,
+        );
+    }
+
+    // Registers, only when the adapter provided a Registers scope.
+    if crate::debug::section_visible(session, Section::Registers) {
+        let section = Section::Registers;
+        header(&mut lines, section, session.registers.len());
+        if session.registers.is_empty() {
+            row(&mut lines, false, "   (loading…)".to_string(), theme.gutter);
+        }
+        for (i, register) in session.registers.iter().enumerate() {
+            let selected = ui.section == section && ui.selected(section) == i;
+            if selected {
+                selected_line = lines.len();
+            }
+            row(
+                &mut lines,
+                selected,
+                format!("   {} = {}", register.name, register.value),
+                theme.foreground,
+            );
+        }
+    }
+
+    // Disassembly, only when the adapter supports the request.
+    if crate::debug::section_visible(session, Section::Disassembly) {
+        let section = Section::Disassembly;
+        header(&mut lines, section, session.disassembly.len());
+        if session.disassembly.is_empty() {
+            row(
+                &mut lines,
+                false,
+                "   (no instruction pointer for this frame)".to_string(),
+                theme.gutter,
+            );
+        }
+        for (i, insn) in session.disassembly.iter().enumerate() {
+            let selected = ui.section == section && ui.selected(section) == i;
+            if selected {
+                selected_line = lines.len();
+            }
+            let symbol = insn
+                .symbol
+                .as_ref()
+                .map(|s| format!("  <{s}>"))
+                .unwrap_or_default();
+            row(
+                &mut lines,
+                selected,
+                format!("   {}  {}{symbol}", insn.address, insn.instruction),
+                theme.foreground,
+            );
+        }
+    }
+
+    (lines, selected_line)
+}
+
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
@@ -2459,7 +2775,7 @@ impl Position2 {
 }
 
 /// Draws the top bar with the app name and version.
-fn draw_top_bar(app: &App, frame: &mut Frame, area: Rect) {
+fn draw_top_bar(app: &mut App, frame: &mut Frame, area: Rect) {
     let text = format!(" fast-text v{} ", env!("CARGO_PKG_VERSION"));
     let paragraph = Paragraph::new(Line::from(Span::styled(
         text,
@@ -2469,6 +2785,26 @@ fn draw_top_bar(app: &App, frame: &mut Frame, area: Rect) {
             .add_modifier(Modifier::BOLD),
     )));
     frame.render_widget(paragraph, area);
+
+    // A one-click Run button for the active buffer (`Ctrl+F5` does the same).
+    let label = " ▶ Run  Ctrl+F5 ";
+    let width = UnicodeWidthStr::width(label) as u16;
+    app.run_hit = if area.width > width + 2 {
+        let rect = Rect::new(area.x + area.width - width, area.y, width, 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                label,
+                Style::default()
+                    .bg(app.theme.selection)
+                    .fg(app.theme.foreground)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            rect,
+        );
+        rect
+    } else {
+        Rect::default()
+    };
 }
 
 /// Turns styled terminal cells into one ratatui line.

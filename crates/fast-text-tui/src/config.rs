@@ -5,7 +5,7 @@
 //! dependency footprint. Every setting is optional: a missing file simply
 //! means "all defaults", and an unknown setting is reported but never fatal.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use fast_text_plugin::{CursorStyle, KeyName, KeySpec};
@@ -46,6 +46,19 @@ hidden = false
 windows = "default"
 linux   = "default"
 macos   = "default"
+
+# Debug adapters are described by data, not hardcoded per language. Override
+# any field of the built-in registry (codelldb, lldb-dap, gdb, dlv, debugpy,
+# js-debug, netcoredbg, php-debug, bash-debug-adapter) with [debug.<name>], or
+# add a new adapter (give it `languages` to have it selected automatically).
+# [debug.codelldb]
+# command   = "codelldb"
+# transport = "stdio"          # or "tcp"
+# address   = "127.0.0.1:9000"  # for tcp
+# languages = "rs"
+# launch    = '{"request":"launch","program":"{debug_binary}"}'
+# attach    = '{"request":"attach"}'
+# build     = "rustc -g -o {debug_binary} {file}"
 
 # Custom keybindings: "key" = "command".
 #
@@ -112,6 +125,9 @@ pub struct Config {
     pub console_macos: String,
     /// `[keys]` bindings, in file order.
     pub keys: Vec<KeyBinding>,
+    /// Raw `[debug.<adapter>]` overrides, applied to the built-in adapter
+    /// registry by [`crate::debug::adapters`].
+    pub debug: BTreeMap<String, BTreeMap<String, String>>,
     /// Problems found while loading; surfaced as a status message.
     pub warnings: Vec<String>,
     /// The file the settings came from (or would have).
@@ -135,6 +151,7 @@ impl Default for Config {
             console_linux: "default".to_string(),
             console_macos: "default".to_string(),
             keys: Vec::new(),
+            debug: BTreeMap::new(),
             warnings: Vec::new(),
             path: None,
             loaded: false,
@@ -336,6 +353,18 @@ impl Config {
                     });
                 }
             },
+            other if other.starts_with("debug.") => {
+                let name = other["debug.".len()..].trim().to_string();
+                if name.is_empty() {
+                    self.warnings
+                        .push(format!("line {line_no}: [debug.] needs an adapter name"));
+                } else {
+                    self.debug
+                        .entry(name)
+                        .or_default()
+                        .insert(key.to_string(), value.to_string());
+                }
+            }
             other => self
                 .warnings
                 .push(format!("line {line_no}: unknown section `[{other}]`")),

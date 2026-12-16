@@ -1,0 +1,106 @@
+# .env file helpers for Fast Text — a TextWrite plugin.
+#
+# Sort the keys of an env file and quote values safely. Works on the selection
+# when there is one, otherwise on the whole document. Comments and blank lines
+# are preserved.
+
+fn env_text() {
+    if has_selection {
+        return selected_text
+    }
+    return document_text
+}
+
+fn env_is_entry(line) {
+    let text = trim(line)
+    return len(text) > 0 and not starts_with(text, "#") and index_of(text, "=") > 0
+}
+
+fn env_key(line) {
+    let parts = split(line, "=")
+    return trim(parts[0])
+}
+
+fn env_value(line) {
+    let parts = split(line, "=")
+    return join(slice(parts, 1, len(parts)), "=")
+}
+
+fn env_replace(source, text) {
+    if ends_with(source, "\n") {
+        text = text + "\n"
+    }
+    if has_selection {
+        delete_selection()
+    } else {
+        select_all()
+        delete_selection()
+    }
+    insert(text)
+}
+
+fn env_sort() {
+    let source = env_text()
+    let entries = []
+    let rest = []
+    for line in lines(source) {
+        if env_is_entry(line) {
+            push(entries, line)
+        } else {
+            push(rest, line)
+        }
+    }
+    if len(entries) == 0 {
+        message("No KEY=value lines found")
+        return
+    }
+    let sorted = sort_by(entries, fn(a, b) {
+        let ka = env_key(a)
+        let kb = env_key(b)
+        if ka < kb {
+            return -1
+        }
+        if ka > kb {
+            return 1
+        }
+        return 0
+    })
+    env_replace(source, join(sorted + rest, "\n"))
+    message("Sorted " + str(len(sorted)) + " entries")
+}
+
+fn env_quote() {
+    let source = env_text()
+    let out = []
+    let changed = 0
+    for line in lines(source) {
+        if not env_is_entry(line) {
+            push(out, line)
+            continue
+        }
+        let key = env_key(line)
+        let value = trim(env_value(line))
+        let quoted = len(value) >= 2 and starts_with(value, "\"") and ends_with(value, "\"")
+        if len(value) > 0 and not quoted {
+            value = "\"" + replace(replace(value, "\\", "\\\\"), "\"", "\\\"") + "\""
+            changed += 1
+        }
+        push(out, key + "=" + value)
+    }
+    env_replace(source, join(out, "\n"))
+    message("Quoted " + str(changed) + " value(s)")
+}
+
+fn env_keys() {
+    let names = []
+    for line in lines(env_text()) {
+        if env_is_entry(line) {
+            push(names, env_key(line))
+        }
+    }
+    message(str(len(names)) + " key(s): " + join(names, ", "))
+}
+
+command_with_desc("Env: sort keys", "Sort KEY=value lines by key", "env_sort")
+command_with_desc("Env: quote values", "Wrap unquoted values in safe double quotes", "env_quote")
+command_with_desc("Env: list keys", "Report the keys defined in the buffer", "env_keys")

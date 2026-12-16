@@ -76,7 +76,28 @@ jobs:
             echo "apt attempt $attempt failed; retrying" >&2
           done
           exit 1
-      - run: cargo test -p fast-text-core -p fast-text-syntax -p fast-text-lsp -p fast-text-plugin -p fast-text-textwrite -p textwrite -p fast-text-update -p fast-text-tui -p fast-text-gui
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --no-fail-fast \
+            -p fast-text-core -p fast-text-syntax -p fast-text-lsp \
+            -p fast-text-plugin -p fast-text-textwrite -p textwrite \
+            -p fast-text-update -p fast-text-tui -p fast-text-gui \
+            2>&1 | tee test-output.log
+      - name: Annotate test failures
+        if: failure()
+        shell: bash
+        run: |
+          # Surface failing tests as check-run annotations so they are visible
+          # without downloading the full job log.
+          grep -E '^(test .* FAILED|test result: FAILED|---- .* stdout ----|thread .* panicked)' \
+            test-output.log | head -120 | while IFS= read -r line; do
+              echo "::error title=Fast Text test failure::$line"
+            done
+          grep -E '^error(\[E[0-9]+\])?:' test-output.log | head -40 | while IFS= read -r line; do
+            echo "::error title=Fast Text build error::$line"
+          done
 
   install-script:
     name: install.sh syntax

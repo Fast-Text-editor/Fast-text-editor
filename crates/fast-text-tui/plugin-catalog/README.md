@@ -46,6 +46,9 @@ highlight a plugin and press `Enter`.
 | `extract.tw` | Extract emails, URLs, numbers and unique lines from text |
 | `number_base.tw` | Convert integers between decimal, hexadecimal and binary |
 | `checklist.tw` | Toggle Markdown checkboxes, add or remove bullets, and indent/outdent lines |
+| `git_conflict.tw` | Resolve merge conflicts by keeping ours, theirs or both, and count them |
+| `env_file.tw` | Sort, quote and list the keys of `.env` files |
+| `indent.tw` | Add or remove a level of indentation, convert leading tabs and spaces |
 
 ## Writing your own
 

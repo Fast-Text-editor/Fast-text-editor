@@ -1,0 +1,108 @@
+# Indentation helpers for Fast Text — a TextWrite plugin.
+#
+# Adds or removes one level of indentation from the selection (or the whole
+# document), and converts leading tabs to spaces or the other way round.
+# Blank lines are left alone.
+
+fn ind_text() {
+    if has_selection {
+        return selected_text
+    }
+    return document_text
+}
+
+fn ind_replace(text) {
+    if has_selection {
+        delete_selection()
+    } else {
+        select_all()
+        delete_selection()
+    }
+    insert(text)
+}
+
+fn ind_finish(source, out) {
+    let text = join(out, "\n")
+    if ends_with(source, "\n") {
+        text = text + "\n"
+    }
+    ind_replace(text)
+}
+
+fn ind_add() {
+    let source = ind_text()
+    let out = []
+    for line in lines(source) {
+        if len(trim(line)) == 0 {
+            push(out, line)
+        } else {
+            push(out, "    " + line)
+        }
+    }
+    ind_finish(source, out)
+}
+
+fn ind_strip(line) {
+    if starts_with(line, "\t") {
+        return slice(line, 1, len(line))
+    }
+    let i = 0
+    while i < len(line) and i < 4 and line[i] == " " {
+        i += 1
+    }
+    return slice(line, i, len(line))
+}
+
+fn ind_remove() {
+    let source = ind_text()
+    let out = []
+    for line in lines(source) {
+        push(out, ind_strip(line))
+    }
+    ind_finish(source, out)
+}
+
+fn ind_tabs_to_spaces() {
+    let source = ind_text()
+    let out = []
+    for line in lines(source) {
+        let leading = ""
+        let i = 0
+        while i < len(line) and (line[i] == " " or line[i] == "\t") {
+            if line[i] == "\t" {
+                leading = leading + "    "
+            } else {
+                leading = leading + " "
+            }
+            i += 1
+        }
+        push(out, leading + slice(line, i, len(line)))
+    }
+    ind_finish(source, out)
+}
+
+fn ind_spaces_to_tabs() {
+    let source = ind_text()
+    let out = []
+    for line in lines(source) {
+        let spaces = 0
+        let i = 0
+        while i < len(line) and line[i] == " " {
+            spaces += 1
+            i += 1
+        }
+        let tabs = ""
+        let t = 0
+        while t * 4 + 4 <= spaces {
+            tabs = tabs + "\t"
+            t += 1
+        }
+        push(out, tabs + slice(line, i - spaces % 4, len(line)))
+    }
+    ind_finish(source, out)
+}
+
+command_with_desc("Indent: add", "Indent the selected lines by four spaces", "ind_add")
+command_with_desc("Indent: remove", "Remove one level of indentation", "ind_remove")
+command_with_desc("Indent: tabs to spaces", "Expand leading tabs to four spaces", "ind_tabs_to_spaces")
+command_with_desc("Indent: spaces to tabs", "Turn each four leading spaces into a tab", "ind_spaces_to_tabs")

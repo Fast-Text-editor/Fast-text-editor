@@ -22,7 +22,7 @@
 ## Why Fast Text?
 
 - **One Engine, Three Frontends:** The same rope-based core, themes, and keybindings power Terminal (`ratatui`), Desktop (`egui`), and Browser (WASM).
-- **Batteries Included, Zero Config:** Built-in LSP auto-detection, 340+ languages, an embedded PTY terminal (`Alt+C`), and 26 ready-to-use plugins.
+- **Batteries Included, Zero Config:** Built-in LSP auto-detection, 340+ languages, an embedded PTY terminal (`Alt+C`), and 51 ready-to-use plugins.
 - **Programmable Automations (TextWrite):** Script edits, custom themes, and timed UI automations in a clean, built-in language (or Rhai).
 - **Optional Vim Layer (`Alt+V`):** Switch seamlessly between modern editor shortcuts and Vim modal editing.
 - **Sandboxed Plugins:** Scripts declare capabilities (`read`, `edit`, `save`, …) in a leading comment or `ft.toml`; anything outside the grant is refused and reported.
@@ -104,7 +104,7 @@ fast-text/
 | **Core model** | Rope-based buffer (`ropey`) with persistent undo, multi-cursor, and fuzzy matching |
 | **Syntax** | Dependency-free, stateful line highlighter; curated core + 340+ generated language entries from Helix |
 | **Frontends** | 1 engine, 3 user frontends (TUI, GUI, WASM) + embeddable core crate |
-| **Extensibility** | 26 first-party TextWrite plugins, Rhai/TextWrite scripting, custom TOML themes |
+| **Extensibility** | 51 first-party TextWrite plugins, Rhai/TextWrite scripting, custom TOML themes |
 | **LSP** | Built-in client with auto-detection and install hints; `FAST_TEXT_LSP=0` disables it |
 
 > Exact binary size/startup depend on platform and build flags. Fast Text avoids heavy C syntax-binding dependencies and keeps editing logic in a shared Rust core.
@@ -119,11 +119,12 @@ fast-text/
 
 ### Terminal, editing, and workflows
 - **Embedded PTY terminal** (`Alt+C`) with ANSI, scrollback, and full-screen program support.
+- **One-click Run** (`Ctrl+F5`, or the ▶ Run button) for the active file, plus a DAP debugger: `F5` start/continue, `F9` breakpoints, `F10`/`F11` stepping, variables, watches, registers and disassembly.
 - **Nested split panes** (`ft -O ...`), tabs, mouse editing, multi-cursor, macros, find-in-files.
-- **Fuzzy file finder** (`Ctrl+P`) and **command palette** (`Ctrl+Shift+C`).
+- **Fuzzy file finder** (`Ctrl+F`) and **command palette** (`Ctrl+P`).
 
 ### Plugins, themes, and scripting
-- **26 first-party plugins** installable from the plugin manager (`Alt+M`).
+- **51 first-party plugins** installable from the plugin manager (`Alt+M`).
 - **11 built-in themes** + custom TOML themes in `~/.config/fast-text/themes/`.
 - **TextWrite** for scripts/automations (`Ctrl+E`, `Alt+R`) and **Rhai** for plugins.
 
@@ -133,7 +134,7 @@ See: [Keybindings](docs/keybindings.md) · [Plugins & themes](docs/plugins.md) �
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
-| `Ctrl+Shift+C` | Command palette | `Ctrl+P` | Fuzzy file finder |
+| `Ctrl+P` | Command palette | `Ctrl+F` | Fuzzy file finder |
 | `Alt+C` | Terminal panel | `Alt+V` | Toggle Vim layer |
 | `Alt+M` | Plugin manager | `Alt+R` | Run TextWrite automation |
 | `Ctrl+D` | Select next occurrence | `Ctrl+S` | Save |

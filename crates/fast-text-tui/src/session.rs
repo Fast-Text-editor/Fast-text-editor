@@ -162,7 +162,23 @@ pub fn save(path: &Path, session: &Session) -> std::io::Result<()> {
         file.write_all(&json)?;
         file.sync_all()?;
     }
-    fs::rename(&tmp, path)
+    replace_file(&tmp, path)
+}
+
+/// Renames `tmp` over `path`, tolerating platforms (Windows) where a rename
+/// cannot replace an existing file.
+pub(crate) fn replace_file(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    match fs::rename(tmp, path) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            if path.exists() {
+                fs::remove_file(path)?;
+                fs::rename(tmp, path)
+            } else {
+                Err(first)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

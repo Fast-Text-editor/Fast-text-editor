@@ -122,7 +122,10 @@ fn find_prompt_moves_the_caret_to_the_match() {
     type_text(&mut app, "alpha\nbeta\ngamma");
     app.editor_mut().doc.set_cursor(0);
 
-    app.handle_key(ctrl('f'));
+    app.handle_key(KeyEvent::new(
+        KeyCode::Char('f'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ));
     type_text(&mut app, "gamma");
     app.handle_key(key(KeyCode::Enter));
 
