@@ -170,8 +170,12 @@ mod tests {
 
     #[test]
     fn paths_are_quoted_for_the_shell() {
-        assert_eq!(quote(Path::new("/tmp/a b.rs")), "'/tmp/a b.rs'");
-        assert_eq!(quote(Path::new("/tmp/it's.rs")), "'/tmp/it'\\''s.rs'");
+        if cfg!(windows) {
+            assert_eq!(quote(Path::new(r"C:\a b.rs")), r#""C:\a b.rs""#);
+        } else {
+            assert_eq!(quote(Path::new("/tmp/a b.rs")), "'/tmp/a b.rs'");
+            assert_eq!(quote(Path::new("/tmp/it's.rs")), "'/tmp/it'\\''s.rs'");
+        }
     }
 
     #[test]
