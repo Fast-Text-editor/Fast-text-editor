@@ -4,6 +4,30 @@ All notable changes to Fast Text are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3] - 2026-12-16
+
+### Added
+
+- **Debugger (DAP)**: a new debug client speaks the Debug Adapter Protocol over stdio or TCP with a background reader and an adapter registry described as data. Nine adapters are built in (`codelldb`, `lldb-dap`, `gdb`, `dlv`, `debugpy`, `js-debug`, `netcoredbg`, `php-debug`, `bash-debug-adapter`) and every field can be overridden from `[debug.<name>]` in `config.toml`. The panel covers threads, call stack, lazy variables, watch expressions (evaluated with the active `frameId`), a Registers scope, and capability-gated disassembly. `F5` starts or continues, `F9` toggles gutter breakpoints, `F10`/`F11` step, `Shift+F11` steps out and `Shift+F5` stops.
+- **Run button**: `Ctrl+F5` or the ▶ Run button in the top bar runs the active file with its compiler or interpreter (Rust via cargo/rustc, Python, JS/TS, Go, shell, Ruby, PHP, Perl, Lua, Java, Swift, C/C++) and prints the output in the terminal panel. TextWrite files run in the editor and apply their actions.
+- **In-editor diff view**: `Git: Diff file` opens a popup comparing the buffer against the git index (unsaved edits included), with unified and side-by-side layouts, a resizable divider and scrolling.
+- **Session restore**: tabs, split layout, active pane, cursors, scroll positions, explorer root and folds reopen where they were left when `ft` starts with no file arguments. Untitled buffers up to 1 MiB are kept inline.
+- **Indentation folding**: `Alt+Z` toggles the block at the caret, `Alt+Shift+Z` folds all, `Alt+Shift+X` unfolds all, with gutter markers and fold-aware scrolling and caret motion.
+- **Plugin permissions**: scripts declare capabilities (`read`, `edit`, `navigate`, `save`, `format`, `theme`, `language`, `status`, `cursor`, `wait`, `commands`, `hooks`) in a leading comment or in an `.ft` manifest `[permissions]` table. Declarations are optional (default: full access), enforced per plugin, and shown in the plugin manager. Denied actions are dropped and reported.
+- **E2E, chaos and performance tests**: real `App` keys through ratatui's `TestBackend`, a deterministic 2000-key chaos monkey, and ignored perf smoke tests (50k-line highlighting, 800-file search, 20k-line diff) run by a new CI job.
+- **Three new catalog plugins**: merge-conflict resolution, `.env` sorting/quoting, and indentation helpers.
+
+### Changed
+
+- **Keybindings**: `Ctrl+F` now opens the fuzzy file finder, `Ctrl+P` the command palette, `Ctrl+Shift+F` is Find (in the buffer), `Ctrl+Alt+F`/`Alt+F` find in files, and `Alt+K` hovers. `Ctrl+F5` runs the active file.
+- **Search**: find-in-files prefers `rg --json` when ripgrep is installed (honouring `.gitignore`), keeping the dependency-free walker as a fallback.
+- **Highlighting**: syntax highlighting is now incremental and budgeted per tick, so huge files never block a frame.
+
+### Fixed
+
+- **Cross-platform tests**: canonicalise paths before comparing them with git output (macOS `/private/var`, Windows short names), replace existing files on Windows when saving sessions or installing plugins, and give colliding temporary directories unique names.
+- **CI**: failing tests are emitted as check-run annotations, and the test job runs with `--no-fail-fast` so every failure is reported.
+
 ## [0.9.2] - 2026-11-30
 
 ### Added
