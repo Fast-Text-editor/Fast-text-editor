@@ -236,6 +236,48 @@ impl LspClient {
         Ok(serde_json::from_value(value).ok())
     }
 
+    /// Finds every reference to the symbol at a position.
+    pub fn references(
+        &self,
+        uri: &str,
+        line: u32,
+        character: u32,
+        include_declaration: bool,
+    ) -> Result<Vec<Location>, LspError> {
+        let result = self.request(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character },
+                "context": { "includeDeclaration": include_declaration }
+            }),
+        )?;
+        Ok(parse_locations(result))
+    }
+
+    /// Finds the implementation(s) of the symbol at a position.
+    pub fn implementation(
+        &self,
+        uri: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Vec<Location>, LspError> {
+        let result = self.request(
+            "textDocument/implementation",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }),
+        )?;
+        Ok(parse_locations(result))
+    }
+
+    /// Searches every symbol in the workspace matching `query`.
+    pub fn workspace_symbols(&self, query: &str) -> Result<Vec<DocumentSymbol>, LspError> {
+        let result = self.request("workspace/symbol", json!({ "query": query }))?;
+        Ok(flatten_symbols(&result, None))
+    }
+
     /// Asks the server to rename the symbol at a position.
     pub fn rename(
         &self,
@@ -466,6 +508,33 @@ fn normalise_workspace_edit(result: Value) -> Result<WorkspaceEdit, LspError> {
 ///
 /// Servers answer with either hierarchical `DocumentSymbol[]` (with `children`)
 /// or a flat `SymbolInformation[]` (with `location`). Both are accepted.
+/// Parses `Location`, `Location[]` or `LocationLink[]` results.
+fn parse_locations(value: Value) -> Vec<Location> {
+    let items = match value {
+        Value::Array(items) => items,
+        Value::Null => return Vec::new(),
+        other => vec![other],
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            if let Ok(location) = serde_json::from_value::<Location>(item.clone()) {
+                return Some(location);
+            }
+            // A LocationLink names the target with `targetUri`.
+            let uri = item.get("targetUri").and_then(Value::as_str)?;
+            let range = item
+                .get("targetSelectionRange")
+                .or_else(|| item.get("targetRange"))
+                .and_then(parse_range)?;
+            Some(Location {
+                uri: uri.to_string(),
+                range,
+            })
+        })
+        .collect()
+}
+
 fn flatten_symbols(value: &Value, uri: Option<&str>) -> Vec<DocumentSymbol> {
     let mut out = Vec::new();
     let Some(items) = value.as_array() else {

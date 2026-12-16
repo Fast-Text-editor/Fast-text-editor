@@ -67,6 +67,72 @@ pub fn command_available(program: &str) -> bool {
     })
 }
 
+/// A project-wide task the Run menu can start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectTask {
+    Build,
+    Test,
+}
+
+impl ProjectTask {
+    /// Menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectTask::Build => "Build project",
+            ProjectTask::Test => "Run tests",
+        }
+    }
+}
+
+/// The build or test command for the project rooted at `root`, if the project
+/// type is recognised.
+pub fn project_command(root: &Path, task: ProjectTask) -> Option<RunCommand> {
+    let has = |name: &str| root.join(name).exists();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let (line, label): (String, &str) = if has("Cargo.toml") {
+        match task {
+            ProjectTask::Build => ("cargo build".to_string(), "cargo build"),
+            ProjectTask::Test => ("cargo test".to_string(), "cargo test"),
+        }
+    } else if has("go.mod") {
+        match task {
+            ProjectTask::Build => ("go build ./...".to_string(), "go build"),
+            ProjectTask::Test => ("go test ./...".to_string(), "go test"),
+        }
+    } else if has("package.json") {
+        match task {
+            ProjectTask::Build => ("npm run build".to_string(), "npm run build"),
+            ProjectTask::Test => ("npm test".to_string(), "npm test"),
+        }
+    } else if has("pyproject.toml")
+        || has("setup.py")
+        || has("pytest.ini")
+        || has("requirements.txt")
+    {
+        match task {
+            ProjectTask::Build => (format!("{python} -m compileall -q ."), "compileall"),
+            ProjectTask::Test => ("pytest".to_string(), "pytest"),
+        }
+    } else if has("Makefile") || has("makefile") {
+        match task {
+            ProjectTask::Build => ("make".to_string(), "make"),
+            ProjectTask::Test => ("make test".to_string(), "make test"),
+        }
+    } else if has("CMakeLists.txt") {
+        match task {
+            ProjectTask::Build => ("cmake --build build".to_string(), "cmake build"),
+            ProjectTask::Test => ("ctest --test-dir build".to_string(), "ctest"),
+        }
+    } else {
+        return None;
+    };
+    Some(RunCommand {
+        line,
+        label: label.to_string(),
+        cwd: root.to_path_buf(),
+    })
+}
+
 /// Quotes a path for the platform shell.
 fn quote(path: &Path) -> String {
     let text = path.to_string_lossy();
@@ -205,6 +271,29 @@ mod tests {
             assert_eq!(quote(Path::new("/tmp/a b.rs")), "'/tmp/a b.rs'");
             assert_eq!(quote(Path::new("/tmp/it's.rs")), "'/tmp/it'\\''s.rs'");
         }
+    }
+
+    #[test]
+    fn project_commands_are_detected() {
+        let dir = std::env::temp_dir().join(format!("ft-project-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(project_command(&dir, ProjectTask::Build).is_none());
+
+        std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        let build = project_command(&dir, ProjectTask::Build).unwrap();
+        assert_eq!(build.line, "cargo build");
+        let test = project_command(&dir, ProjectTask::Test).unwrap();
+        assert_eq!(test.line, "cargo test");
+        assert_eq!(test.cwd, dir);
+
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        // Cargo wins because it is checked first.
+        assert_eq!(
+            project_command(&dir, ProjectTask::Test).unwrap().line,
+            "cargo test"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

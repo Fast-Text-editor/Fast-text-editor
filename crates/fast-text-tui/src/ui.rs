@@ -1288,6 +1288,8 @@ fn draw_help(app: &App, frame: &mut Frame, area: Rect) {
         Line::from(" Ctrl+Shift+C  Command palette"),
         Line::from(" Ctrl+E  Eval TextWrite"),
         Line::from(" Ctrl+Space  Complete   Alt+K  Hover   F12  Definition"),
+        Line::from(" Shift+F12  References  Ctrl+F12  Implementation  Alt+S  Symbols"),
+        Line::from(" Ctrl+Shift+M  Problems   Ctrl+P  Command palette"),
         Line::from(" Ctrl+T  Toggle theme  Esc     Clear selection"),
         Line::from(" Ctrl+B  Explorer      Shift+Ctrl+O  Folder"),
         Line::from(" Ctrl+M / Alt+M  Manage plugins"),

@@ -371,6 +371,37 @@ impl LspManager {
             .map_err(|e| e.to_string())
     }
 
+    /// Every reference to the symbol under the caret.
+    pub fn references(&self, ed: &Editor) -> Result<Vec<Location>, String> {
+        let (session, uri, line, character) = self.locate(ed)?;
+        session
+            .client
+            .references(&uri, line, character, true)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The implementation(s) of the symbol under the caret.
+    pub fn implementation(&self, ed: &Editor) -> Result<Vec<Location>, String> {
+        let (session, uri, line, character) = self.locate(ed)?;
+        session
+            .client
+            .implementation(&uri, line, character)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Workspace-wide symbol search through the active buffer's server.
+    pub fn workspace_symbols(
+        &self,
+        ed: &Editor,
+        query: &str,
+    ) -> Result<Vec<DocumentSymbol>, String> {
+        let (session, _, _, _) = self.locate(ed)?;
+        session
+            .client
+            .workspace_symbols(query)
+            .map_err(|e| e.to_string())
+    }
+
     /// Resolves the session, URI, and UTF-16 position for the current cursor.
     #[allow(clippy::type_complexity)]
     fn locate(&self, ed: &Editor) -> Result<(&Session, String, u32, u32), String> {

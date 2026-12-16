@@ -411,6 +411,10 @@ pub enum Prompt {
     Watch {
         input: String,
     },
+    /// Workspace-wide symbol search.
+    WorkspaceSymbols {
+        input: String,
+    },
     /// The `:` command bar (`:w`, `:q`, `:theme …`, or a TextWrite expression).
     CommandLine {
         input: String,
@@ -464,6 +468,9 @@ impl Prompt {
             Prompt::Automation { input } => Some(("Run automation: ".into(), input.clone())),
             Prompt::Eval { input } => Some(("TextWrite: ".into(), input.clone())),
             Prompt::Watch { input } => Some(("Watch: ".into(), input.clone())),
+            Prompt::WorkspaceSymbols { input } => {
+                Some(("Workspace symbol: ".into(), input.clone()))
+            }
             Prompt::CommandLine { input } => Some((":".into(), input.clone())),
             Prompt::OpenFolder { input } => Some(("Open folder: ".into(), input.clone())),
             Prompt::FindInFiles { input } => Some(("Find in files: ".into(), input.clone())),
@@ -535,6 +542,12 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "OpenCode: bridge start",
     "OpenCode: bridge stop",
     "OpenCode: bridge status",
+    "Problems",
+    "Find references",
+    "Go to implementation",
+    "Workspace symbols",
+    "Run tests",
+    "Build project",
     "Debug: Start or Continue",
     "Debug: Stop",
     "Debug: Toggle Breakpoint",
@@ -2385,6 +2398,32 @@ impl App {
                 self.set_message(status);
                 true
             }
+            "Problems" => {
+                self.show_problems();
+                true
+            }
+            "Find references" => {
+                self.show_references();
+                true
+            }
+            "Go to implementation" => {
+                self.goto_implementation();
+                true
+            }
+            "Workspace symbols" => {
+                self.prompt = Prompt::WorkspaceSymbols {
+                    input: String::new(),
+                };
+                true
+            }
+            "Run tests" => {
+                self.run_project_tests();
+                true
+            }
+            "Build project" => {
+                self.run_project_build();
+                true
+            }
             "Debug: Start or Continue" => {
                 self.start_or_continue_debug();
                 true
@@ -3511,13 +3550,14 @@ impl App {
 
     /// Shows the document outline in the picker.
     fn show_document_symbols(&mut self) {
-        let symbols = match self.lsp.document_symbols(self.editor()) {
-            Ok(symbols) => symbols,
-            Err(e) => {
-                self.set_error(format!("Symbols: {e}"));
-                return;
-            }
-        };
+        match self.lsp.document_symbols(self.editor()) {
+            Ok(symbols) => self.show_symbols("Symbols", symbols),
+            Err(e) => self.set_error(format!("Symbols: {e}")),
+        }
+    }
+
+    /// Opens the picker on a list of document symbols.
+    fn show_symbols(&mut self, title: &str, symbols: Vec<fast_text_lsp::DocumentSymbol>) {
         if symbols.is_empty() {
             self.set_message("No symbols");
             return;
@@ -3550,7 +3590,112 @@ impl App {
         }
         self.picker_kind = PickerKind::Generic;
         self.picker_action = PickerAction::Locations(targets);
-        self.picker.open("Symbols", items);
+        self.picker.open(title, items);
+    }
+
+    /// Opens the picker on a list of LSP locations.
+    fn show_locations(&mut self, title: &str, locations: Vec<fast_text_lsp::Location>) {
+        let mut items = Vec::new();
+        let mut targets = Vec::new();
+        for location in locations {
+            let Some(path) = fast_text_lsp::uri_to_path(&location.uri) else {
+                continue;
+            };
+            let line = location.range.start.line as usize;
+            let col = self.utf16_col_for(&path, line, location.range.start.character as usize);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let item =
+                PickerItem::new(name).with_detail(format!("{}:{}", path.display(), line + 1));
+            items.push(item);
+            targets.push(JumpTarget { path, line, col });
+        }
+        if items.is_empty() {
+            self.set_message("No results");
+            return;
+        }
+        self.picker_kind = PickerKind::Generic;
+        self.picker_action = PickerAction::Locations(targets);
+        self.picker.open(title, items);
+    }
+
+    /// `Shift+F12`: every reference to the symbol under the caret.
+    fn show_references(&mut self) {
+        match self.lsp.references(self.editor()) {
+            Ok(locations) => self.show_locations("References", locations),
+            Err(e) => self.set_error(format!("References: {e}")),
+        }
+    }
+
+    /// `Ctrl+F12`: the implementation(s) of the symbol under the caret.
+    fn goto_implementation(&mut self) {
+        match self.lsp.implementation(self.editor()) {
+            Ok(locations) if locations.len() == 1 => {
+                let location = &locations[0];
+                if let Some(path) = fast_text_lsp::uri_to_path(&location.uri) {
+                    let line = location.range.start.line as usize;
+                    let col =
+                        self.utf16_col_for(&path, line, location.range.start.character as usize);
+                    self.open_and_jump(&path, line, col);
+                }
+            }
+            Ok(locations) => self.show_locations("Implementations", locations),
+            Err(e) => self.set_error(format!("Implementation: {e}")),
+        }
+    }
+
+    /// Runs a workspace-wide symbol search and shows the results.
+    fn open_workspace_symbols(&mut self, query: &str) {
+        match self.lsp.workspace_symbols(self.editor(), query) {
+            Ok(symbols) => self.show_symbols("Workspace symbols", symbols),
+            Err(e) => self.set_error(format!("Workspace symbols: {e}")),
+        }
+    }
+
+    /// `Ctrl+Shift+M`: every diagnostic from every open buffer in one list.
+    fn show_problems(&mut self) {
+        let mut rows: Vec<(PathBuf, usize, usize, String, String)> = Vec::new();
+        for index in 0..self.editors.len() {
+            let Some(path) = self.editors[index].doc.path().map(Path::to_path_buf) else {
+                continue;
+            };
+            for diag in self.lsp.diagnostics(&self.editors[index]) {
+                let line = diag.range.start.line as usize;
+                let col = self.utf16_col_for(&path, line, diag.range.start.character as usize);
+                let badge = match diag.severity() {
+                    Severity::Error => "E",
+                    Severity::Warning => "W",
+                    Severity::Information => "I",
+                    Severity::Hint => "H",
+                };
+                rows.push((path.clone(), line, col, badge.to_string(), diag.message));
+            }
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        if rows.is_empty() {
+            self.set_message("No problems");
+            return;
+        }
+        let count = rows.len();
+        let mut items = Vec::new();
+        let mut targets = Vec::new();
+        for (path, line, col, badge, message) in rows {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            items.push(
+                PickerItem::new(format!("{name}:{}", line + 1))
+                    .with_badge(badge)
+                    .with_detail(message),
+            );
+            targets.push(JumpTarget { path, line, col });
+        }
+        self.picker_kind = PickerKind::Generic;
+        self.picker_action = PickerAction::Locations(targets);
+        self.picker.open(format!("Problems ({count})"), items);
     }
 
     /// Converts an LSP UTF-16 column to a character column for `path`.
@@ -5180,7 +5325,13 @@ impl App {
             self.set_error(format!("No run command for {}", path.display()));
             return;
         };
-        match crate::run::execute(&command) {
+        self.execute_run_command(&command);
+    }
+
+    /// Runs a prepared command and shows its captured output in the terminal
+    /// panel.
+    fn execute_run_command(&mut self, command: &crate::run::RunCommand) {
+        match crate::run::execute(command) {
             Ok(output) => {
                 self.console_visible = true;
                 self.console_output
@@ -5197,13 +5348,32 @@ impl App {
                 }
                 self.terminal_scroll = 0;
                 if output.status.success() {
-                    self.set_message(format!("Ran {} ({})", command.label, path.display()));
+                    self.set_message(format!("Ran {}", command.label));
                 } else {
                     self.set_error(format!("{} exited with code {code}", command.label));
                 }
             }
             Err(e) => self.set_error(format!("Run failed: {e}")),
         }
+    }
+
+    /// Runs the project's build command (Cargo, Go, npm, Python, Make, CMake).
+    pub fn run_project_build(&mut self) {
+        self.run_project_task(crate::run::ProjectTask::Build);
+    }
+
+    /// Runs the project's test command.
+    pub fn run_project_tests(&mut self) {
+        self.run_project_task(crate::run::ProjectTask::Test);
+    }
+
+    fn run_project_task(&mut self, task: crate::run::ProjectTask) {
+        let root = self.sidebar.root().to_path_buf();
+        let Some(command) = crate::run::project_command(&root, task) else {
+            self.set_error("No recognised project here (Cargo, Go, npm, Python, Make or CMake)");
+            return;
+        };
+        self.execute_run_command(&command);
     }
 
     // --- Debugging ---------------------------------------------------------
@@ -6036,6 +6206,7 @@ impl App {
             }
             Prompt::Automation { input } => self.run_automation(&input),
             Prompt::Eval { input } => self.eval_script(&input),
+            Prompt::WorkspaceSymbols { input } => self.open_workspace_symbols(&input),
             Prompt::Watch { input } => {
                 let expression = input.trim().to_string();
                 if !expression.is_empty() {
@@ -6146,6 +6317,10 @@ impl App {
             self.prompt = Prompt::Find {
                 input: self.last_search.clone().unwrap_or_default(),
             };
+            return true;
+        }
+        if ctrl && shift && matches!(key.code, KeyCode::Char('m') | KeyCode::Char('M')) {
+            self.show_problems();
             return true;
         }
         if ctrl && shift && matches!(key.code, KeyCode::Char('i') | KeyCode::Char('I')) {
@@ -6426,6 +6601,8 @@ impl App {
             KeyCode::F(11) => self.debug_step(DebugSession::step_in),
             KeyCode::F(6) => self.toggle_macro_recording(),
             KeyCode::F(7) => self.replay_last_macro(),
+            KeyCode::F(12) if shift => self.show_references(),
+            KeyCode::F(12) if ctrl => self.goto_implementation(),
             KeyCode::F(12) => self.goto_definition(),
             KeyCode::Esc => {
                 self.editor_mut().doc.collapse_selection();
@@ -6437,6 +6614,11 @@ impl App {
                 }
             }
             KeyCode::Char('k') if alt => self.show_hover(),
+            KeyCode::Char('s') if alt => {
+                self.prompt = Prompt::WorkspaceSymbols {
+                    input: String::new(),
+                }
+            }
             KeyCode::Char('o') if alt => self.show_document_symbols(),
             KeyCode::Char('n') if alt => self.open_rename_prompt(),
             KeyCode::Char('z') if alt => self.toggle_fold(),
@@ -6743,6 +6925,7 @@ fn prompt_input_mut(prompt: &mut Prompt) -> Option<&mut String> {
         | Prompt::Automation { input }
         | Prompt::Eval { input }
         | Prompt::Watch { input }
+        | Prompt::WorkspaceSymbols { input }
         | Prompt::CommandLine { input }
         | Prompt::FindInFiles { input }
         | Prompt::Rename { input }
@@ -7445,6 +7628,66 @@ mod tests {
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
         ));
         assert!(matches!(app.prompt, Prompt::Find { .. }));
+    }
+
+    #[test]
+    fn locations_open_the_picker_and_jump() {
+        use fast_text_lsp::{Location, LspPosition, LspRange};
+        let dir = std::env::temp_dir().join(format!("ft-locations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("demo.rs");
+        std::fs::write(&path, "zero\none\ntwo\nthree\nfour\nfive\n").unwrap();
+
+        let mut app = empty_app();
+        app.show_locations(
+            "References",
+            vec![Location {
+                uri: fast_text_lsp::path_to_uri(&path),
+                range: LspRange {
+                    start: LspPosition {
+                        line: 4,
+                        character: 2,
+                    },
+                    end: LspPosition {
+                        line: 4,
+                        character: 6,
+                    },
+                },
+            }],
+        );
+        assert!(app.picker.is_open());
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.editor().doc.path(), Some(path.as_path()));
+        assert_eq!(app.editor().doc.cursor_position().line, 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ide_navigation_without_a_server_reports_an_error() {
+        let mut app = empty_app();
+        app.show_references();
+        assert!(app.is_error);
+        assert!(app.message.unwrap().contains("References"));
+
+        let mut app = empty_app();
+        app.open_workspace_symbols("main");
+        assert!(app.is_error);
+        assert!(app.message.unwrap().contains("Workspace symbols"));
+    }
+
+    #[test]
+    fn problems_without_diagnostics_says_so() {
+        let mut app = empty_app();
+        app.show_problems();
+        assert_eq!(app.message.as_deref(), Some("No problems"));
+    }
+
+    #[test]
+    fn alt_s_opens_the_workspace_symbol_prompt() {
+        let mut app = empty_app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT));
+        assert!(matches!(app.prompt, Prompt::WorkspaceSymbols { .. }));
     }
 
     #[test]

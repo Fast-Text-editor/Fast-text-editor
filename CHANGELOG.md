@@ -4,6 +4,12 @@ All notable changes to Fast Text are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **IDE navigation**: a Problems panel (`Ctrl+Shift+M`) listing every diagnostic from every open buffer, find references (`Shift+F12`), go to implementation (`Ctrl+F12`), workspace symbols (`Alt+S`), and *Run tests* / *Build project* commands that detect Cargo, Go, npm, Python, Make and CMake projects.
+
 ## [0.9.4] - 2026-12-16
 
 ### Added
