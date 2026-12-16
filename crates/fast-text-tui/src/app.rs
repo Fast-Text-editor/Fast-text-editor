@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use fast_text_core::fuzzy::FileFinder;
 use fast_text_core::{Document, Position, SearchDirection};
 use fast_text_lsp::{Diagnostic, LspRange, Severity, TextEdit, WorkspaceEdit};
-use fast_text_plugin::{CursorStyle, EditorAction, EditorContext, KeyName, KeySpec, PluginHost};
+use fast_text_plugin::{
+    Capability, CursorStyle, EditorAction, EditorContext, KeyName, KeySpec, PluginHost,
+};
 use fast_text_syntax::{highlight_line, HighlightSpan, LanguageId, LineState};
 use fast_text_textwrite::ScriptHost;
 use fast_text_update::Release;
@@ -2054,8 +2056,15 @@ impl App {
         self.in_hook = true;
         let ctx = self.plugin_context();
         let mut actions = self.plugins.run_hook(name, &ctx);
+        let mut denied = self.plugins.take_denied();
         actions.extend(self.scripts.run_hook(name, &ctx));
+        for cap in self.scripts.take_denied() {
+            if !denied.contains(&cap) {
+                denied.push(cap);
+            }
+        }
         self.apply_actions(actions);
+        self.report_denied(denied);
         self.in_hook = false;
         if matches!(name, "on_buffer_open" | "on_buffer_save") {
             self.refresh_git_for_active();
@@ -2087,16 +2096,35 @@ impl App {
             return;
         }
         let ctx = self.plugin_context();
-        let actions = if self.plugins.command_titles().iter().any(|t| t == title) {
-            self.plugins.run_command(title, &ctx)
+        let (actions, denied) = if self.plugins.command_titles().iter().any(|t| t == title) {
+            let actions = self.plugins.run_command(title, &ctx);
+            (actions, self.plugins.take_denied())
         } else if self.scripts.has_command(title) {
-            self.scripts.run_command(title, &ctx)
+            let actions = self.scripts.run_command(title, &ctx);
+            (actions, self.scripts.take_denied())
         } else {
             self.set_error(format!("No command named '{title}'"));
             return;
         };
         self.set_message(format!("Ran {title}"));
         self.apply_actions(actions);
+        self.report_denied(denied);
+    }
+
+    /// Shows a blocking message when a plugin asked for capabilities it was
+    /// not granted. Actions needing them were already dropped.
+    fn report_denied(&mut self, denied: Vec<Capability>) {
+        if denied.is_empty() {
+            return;
+        }
+        let names = denied
+            .iter()
+            .map(|cap| cap.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.set_error(format!(
+            "Plugin permission denied: {names} (declare it with `// permissions: …` or in ft.toml)"
+        ));
     }
 
     /// Runs a built-in command by title, returning true when one matched.
@@ -6308,6 +6336,24 @@ mod tests {
         assert!(note.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn denied_plugin_permissions_are_reported() {
+        use fast_text_plugin::{Capabilities, Capability};
+        let mut app = empty_app();
+        app.plugins.add_plugin_with(
+            "locked",
+            r#"
+                fn poke() { insert("x"); }
+                command("Poke", "poke");
+            "#,
+            Capabilities::none().allow(Capability::Commands),
+        );
+        app.run_plugin_command("Poke");
+        let message = app.message.clone().unwrap_or_default();
+        assert!(message.contains("permission denied"), "{message}");
+        assert!(message.contains("edit"), "{message}");
     }
 
     fn add_demo_plugin(app: &mut App) {

@@ -98,6 +98,32 @@ bind("ctrl+shift+q", "Wrap in quotes")
 For the full bridge (context globals, actions, hooks, status line, errors), see
 [TextWrite editor scripting guide](scripting.md).
 
+## Permissions
+
+Plugins can be locked down with a capability list. Put a directive in the first
+comment lines of a `.rhai`, `.tw` or `.ft` file:
+
+```textwrite
+# permissions: read, navigate, status
+```
+
+`.ft` packages can use their manifest instead:
+
+```toml
+[permissions]
+read = true
+navigate = true
+commands = true
+```
+
+Without a declaration a plugin receives every capability, preserving the
+behaviour of existing plugins. The available names are `read`, `edit`,
+`navigate`, `save`, `format`, `theme`, `language`, `status`, `cursor`, `wait`,
+`commands` and `hooks` (plus the shorthands `all`, `none`, `read-only`).
+Denied actions are dropped and reported in the status bar, and
+`selected_text`/`document_text` are empty without `read`. The plugin manager
+shows each plugin's grant in its details pane.
+
 ## Themes
 
 Built-in themes: `dark`, `light`, `one-dark`, `monokai`, `dracula`, `nord`,

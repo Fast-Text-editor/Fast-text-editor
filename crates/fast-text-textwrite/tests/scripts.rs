@@ -509,3 +509,83 @@ fn shipped_automations_compile_and_run() {
         );
     }
 }
+
+#[test]
+fn permissions_limit_a_script() {
+    use fast_text_plugin::{Capabilities, Capability};
+
+    let mut host = ScriptHost::new();
+    host.add_script_with(
+        "locked.tw",
+        r#"
+            fn poke() {
+                insert("nope")
+                message(selected_text)
+            }
+            command("Poke", "poke")
+        "#,
+        Capabilities::read_only().allow(Capability::Commands),
+    );
+    assert!(host.errors.is_empty(), "{:?}", host.errors);
+
+    let ctx = EditorContext {
+        selected_text: "hi".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        host.run_command("Poke", &ctx),
+        vec![EditorAction::Message("hi".to_string())]
+    );
+    assert_eq!(host.take_denied(), vec![Capability::Edit]);
+    assert!(host.take_denied().is_empty());
+}
+
+#[test]
+fn a_script_without_commands_permission_registers_nothing() {
+    use fast_text_plugin::Capabilities;
+
+    let mut host = ScriptHost::new();
+    host.add_script_with(
+        "quiet.tw",
+        r#"
+            fn hello() { message("hi") }
+            command("Hello", "hello")
+            bind("ctrl+shift+q", "Hello")
+        "#,
+        Capabilities::none(),
+    );
+    assert!(host.command_titles().is_empty());
+    assert!(host.keybindings().is_empty());
+}
+
+#[test]
+fn hook_permissions_are_enforced() {
+    use fast_text_plugin::{Capabilities, Capability};
+
+    let mut host = ScriptHost::new();
+    host.add_script_with(
+        "hook.tw",
+        r#"
+            fn on_buffer_open() {
+                insert("x")
+                message("open")
+            }
+        "#,
+        Capabilities::none().allow(Capability::Hooks),
+    );
+    assert_eq!(
+        host.run_hook("on_buffer_open", &EditorContext::default()),
+        vec![EditorAction::Message("open".to_string())]
+    );
+    assert_eq!(host.take_denied(), vec![Capability::Edit]);
+
+    let mut host = ScriptHost::new();
+    host.add_script_with(
+        "no-hooks.tw",
+        r#"fn on_buffer_open() { message("open") }"#,
+        Capabilities::none(),
+    );
+    assert!(host
+        .run_hook("on_buffer_open", &EditorContext::default())
+        .is_empty());
+}

@@ -25,6 +25,7 @@ mod action;
 mod host;
 mod key;
 mod keymap;
+mod permission;
 
 pub use action::{CursorStyle, EditorAction};
 #[cfg(feature = "rhai")]
@@ -34,3 +35,4 @@ pub use keymap::{
     command_for, command_from_name, command_id, command_title, default_bindings, default_shortcut,
     EditorCommand, COMMANDS,
 };
+pub use permission::{action_requirement, filter_actions, Capabilities, Capability};

@@ -29,6 +29,7 @@ it to do, and how failures are reported.
 - [Selections and replacement](#selections-and-replacement)
 - [Host functions](#host-functions)
 - [Commands, keys and hooks](#commands-keys-and-hooks)
+- [Permissions](#permissions)
 - [Themes from a script](#themes-from-a-script)
 - [The status line](#the-status-line)
 - [Errors and feedback](#errors-and-feedback)
@@ -103,6 +104,7 @@ into these globals. All indices are **character** offsets, not byte offsets.
 | `language` | str | Language name, e.g. `Rust` or `Markdown` |
 | `theme` | str | Name of the active theme |
 | `document_text` | str | The entire buffer |
+| `can_read_buffer` | bool | Whether the script may read the buffer (`read` permission) |
 
 A minimal Alice-in-Wonderland report shows how they fit together:
 
@@ -281,6 +283,53 @@ Two lifecycle hooks are dispatched, both optional and both recursion-guarded:
 
 There is no `on_load`. Registration is top-level code; editing belongs in a
 hook or command. A hook that calls `save()` does not re-enter itself.
+
+## Permissions
+
+Scripts are sandboxed by capability. By default a script gets everything, so
+existing plugins keep working; declare a narrower set to lock one down:
+
+```textwrite
+# permissions: read, navigate, status
+```
+
+The directive must be one of the first comment lines (`//`, `#`, `--` and `;`
+markers are all accepted). It applies to the whole file and accepts a comma- or
+space-separated list of:
+
+| Permission | Allows |
+| --- | --- |
+| `read` | `selected_text` and `document_text` (empty strings otherwise) |
+| `edit` | `insert`, `insert_at`, `delete`, `delete_selection`, `backspace`, `delete_forward`, `newline`, `undo`, `redo` |
+| `navigate` | `set_cursor`, `select`, `select_all`, `move_caret` |
+| `save` | `save()` |
+| `format` | `format()` |
+| `theme` | `set_theme()` and `define_theme()` |
+| `language` | `set_language()` |
+| `status` | `set_status()` / `clear_status()` |
+| `cursor` | `set_cursor_style()` |
+| `wait` | `wait()` |
+| `commands` | `command()`, `command_with_desc()` and `bind()` |
+| `hooks` | lifecycle hooks such as `on_buffer_open` |
+
+`all`, `none` and `read-only` are shorthand for whole sets. A command runs with
+the permissions of the script that registered it, and a hook with those of the
+script that defines it. Calls outside the grant fail with a runtime error naming
+the missing permission; actions that slip past are dropped and the status bar
+reports `Plugin permission denied: …`.
+
+`.ft` packages declare the same names in `ft.toml`; when the table is present it
+is an allow-list, and omitting it grants everything:
+
+```toml
+[permissions]
+read = true
+edit = true
+commands = true
+```
+
+`filesystem`, `shell` and `network` are accepted for forward compatibility but
+are not exposed to scripts.
 
 ## Themes from a script
 

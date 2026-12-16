@@ -1,5 +1,5 @@
 use fast_text_lsp::Severity;
-use fast_text_plugin::KeySpec;
+use fast_text_plugin::{Capabilities, KeySpec};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -2266,6 +2266,14 @@ fn draw_plugin_details(app: &App, frame: &mut Frame, area: Rect) {
                     entry.path.display().to_string(),
                     Style::default().fg(theme.gutter),
                 )));
+                let all = entry.permissions == Capabilities::all();
+                lines.push(Line::from(vec![
+                    Span::styled("permissions  ", Style::default().fg(theme.gutter)),
+                    Span::styled(
+                        entry.permissions.names(),
+                        Style::default().fg(if all { theme.foreground } else { theme.warning }),
+                    ),
+                ]));
                 if !entry.description.is_empty() {
                     lines.push(Line::from(""));
                     lines.push(Line::from(entry.description.clone()));

@@ -36,7 +36,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use fast_text_plugin::{CommandInfo, CursorStyle, EditorAction, EditorContext, KeySpec};
+use fast_text_plugin::{
+    filter_actions, Capabilities, Capability, CommandInfo, CursorStyle, EditorAction,
+    EditorContext, KeySpec,
+};
 use textwrite::host::Host;
 use textwrite::Interpreter;
 pub use textwrite::Value;
@@ -44,11 +47,26 @@ pub use textwrite::Value;
 /// The editor automation package, importable as `"fast-text/automator"`.
 const AUTOMATOR_SRC: &str = include_str!("automator.tw");
 
+/// Lifecycle hooks whose owning script we track for capability enforcement.
+const LIFECYCLE_HOOKS: &[&str] = &[
+    "on_startup",
+    "on_buffer_open",
+    "on_buffer_save",
+    "on_buffer_close",
+    "on_quit",
+];
+
 type Queue = Rc<RefCell<Vec<EditorAction>>>;
 type Commands = Rc<RefCell<BTreeMap<String, CommandInfo>>>;
 type Keybinds = Rc<RefCell<Vec<(KeySpec, String)>>>;
 /// Themes a script defined with `define_theme`, as name → `(key, 0xRRGGBB)`.
 type Themes = Rc<RefCell<BTreeMap<String, Vec<(String, u32)>>>>;
+/// Capabilities active while a script's top-level code or a command runs.
+type ActiveCaps = Rc<RefCell<Capabilities>>;
+/// Command title → the capabilities of the script that registered it.
+type CommandCaps = Rc<RefCell<BTreeMap<String, Capabilities>>>;
+/// Lifecycle hook name → the capabilities of the script that defines it.
+type HookCaps = Rc<RefCell<BTreeMap<String, Capabilities>>>;
 
 /// The native functions a TextWrite editor script may call.
 static HOST_FUNCTIONS: &[&str] = &[
@@ -89,6 +107,10 @@ struct EditorHost {
     commands: Commands,
     keybindings: Keybinds,
     themes: Themes,
+    /// Capabilities of the script currently executing.
+    caps: ActiveCaps,
+    /// Capabilities recorded for each registered command.
+    command_caps: CommandCaps,
 }
 
 impl Host for EditorHost {
@@ -187,6 +209,7 @@ impl Host for EditorHost {
             }
             "clear_status" => self.push(EditorAction::SetStatus(None)),
             "define_theme" => {
+                self.require(Capability::Theme, name, span)?;
                 let theme = arg_str(&args, 0, name, span)?;
                 let colors = match args.get(1) {
                     Some(Value::Map(map)) => {
@@ -231,17 +254,20 @@ impl Host for EditorHost {
                 self.push(EditorAction::Wait(ms as u64));
             }
             "command" => {
+                self.require(Capability::Commands, name, span)?;
                 let title = arg_str(&args, 0, name, span)?;
                 let fn_name = arg_str(&args, 1, name, span)?;
                 self.register_command(title, String::new(), fn_name);
             }
             "command_with_desc" => {
+                self.require(Capability::Commands, name, span)?;
                 let title = arg_str(&args, 0, name, span)?;
                 let description = arg_str(&args, 1, name, span)?;
                 let fn_name = arg_str(&args, 2, name, span)?;
                 self.register_command(title, description, fn_name);
             }
             "bind" => {
+                self.require(Capability::Commands, name, span)?;
                 let key = arg_str(&args, 0, name, span)?;
                 let title = arg_str(&args, 1, name, span)?;
                 if let Some(spec) = KeySpec::parse(&key) {
@@ -266,7 +292,30 @@ impl EditorHost {
         self.queue.borrow_mut().push(action);
     }
 
+    /// Refuses a host call that needs a capability the running script lacks.
+    fn require(
+        &self,
+        cap: Capability,
+        function: &str,
+        span: textwrite::Span,
+    ) -> textwrite::Result<()> {
+        if self.caps.borrow().allows(cap) {
+            return Ok(());
+        }
+        Err(textwrite::Error::runtime(
+            format!(
+                "`{function}` needs the `{}` permission ({})",
+                cap.name(),
+                cap.description()
+            ),
+            span,
+        ))
+    }
+
     fn register_command(&mut self, title: String, description: String, fn_name: String) {
+        self.command_caps
+            .borrow_mut()
+            .insert(title.clone(), *self.caps.borrow());
         self.commands.borrow_mut().insert(
             title.clone(),
             CommandInfo {
@@ -288,11 +337,16 @@ pub struct ScriptHost {
     commands: Commands,
     keybindings: Keybinds,
     themes: Themes,
-    sources: Vec<(String, String)>,
+    sources: Vec<(String, String, Capabilities)>,
+    active_caps: ActiveCaps,
+    command_caps: CommandCaps,
+    hook_caps: HookCaps,
     /// Directory that relative `import "./file.tw"` paths resolve against.
     base_dir: Option<PathBuf>,
     /// Errors encountered while loading or running scripts.
     pub errors: Vec<String>,
+    /// Capabilities requested but denied during the last run.
+    pub denied: Vec<Capability>,
 }
 
 impl Default for ScriptHost {
@@ -309,8 +363,19 @@ impl ScriptHost {
             std::rc::Rc::new(std::cell::RefCell::new(std::collections::BTreeMap::new()));
         let keybindings: Keybinds = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let themes: Themes = std::rc::Rc::new(std::cell::RefCell::new(BTreeMap::new()));
+        let active_caps: ActiveCaps =
+            std::rc::Rc::new(std::cell::RefCell::new(Capabilities::all()));
+        let command_caps: CommandCaps = std::rc::Rc::new(std::cell::RefCell::new(BTreeMap::new()));
+        let hook_caps: HookCaps = std::rc::Rc::new(std::cell::RefCell::new(BTreeMap::new()));
 
-        let interp = make_interpreter(&queue, &commands, &keybindings, &themes);
+        let interp = make_interpreter(
+            &queue,
+            &commands,
+            &keybindings,
+            &themes,
+            &active_caps,
+            &command_caps,
+        );
         Self {
             interp,
             queue,
@@ -318,8 +383,12 @@ impl ScriptHost {
             keybindings,
             themes,
             sources: Vec::new(),
+            active_caps,
+            command_caps,
+            hook_caps,
             base_dir: None,
             errors: Vec::new(),
+            denied: Vec::new(),
         }
     }
 
@@ -333,13 +402,26 @@ impl ScriptHost {
     }
 
     /// Adds a script by name, re-running all loaded scripts.
+    ///
+    /// The script receives every capability; use
+    /// [`ScriptHost::add_script_with`] to narrow the grant.
     pub fn add_script(&mut self, name: &str, source: &str) {
-        self.sources.retain(|(n, _)| n != name);
-        self.sources.push((name.to_string(), source.to_string()));
+        self.add_script_with(name, source, Capabilities::all());
+    }
+
+    /// Adds a script with an explicit capability grant and re-runs every
+    /// loaded script.
+    pub fn add_script_with(&mut self, name: &str, source: &str, caps: Capabilities) {
+        self.sources.retain(|(n, _, _)| n != name);
+        self.sources
+            .push((name.to_string(), source.to_string(), caps));
         self.reload();
     }
 
     /// Loads every `.tw` or `.ft` script file in a directory, sorted by name.
+    ///
+    /// A `// permissions: ...` directive in the first few lines narrows the
+    /// grant; a malformed directive loads the script with no capabilities.
     pub fn load_dir(&mut self, dir: &std::path::Path) {
         self.base_dir = Some(dir.to_path_buf());
         let mut entries: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
@@ -363,7 +445,15 @@ impl ScriptHost {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.display().to_string());
-                    self.add_script(&name, &source);
+                    let caps = match Capabilities::from_source_directive(&source) {
+                        Ok(Some(caps)) => caps,
+                        Ok(None) => Capabilities::all(),
+                        Err(e) => {
+                            self.errors.push(format!("{}: {e}", path.display()));
+                            Capabilities::none()
+                        }
+                    };
+                    self.add_script_with(&name, &source, caps);
                 }
                 Err(e) => self.errors.push(format!("{}: {e}", path.display())),
             }
@@ -372,35 +462,59 @@ impl ScriptHost {
 
     fn reload(&mut self) {
         self.errors.clear();
+        self.denied.clear();
         self.commands.borrow_mut().clear();
+        self.command_caps.borrow_mut().clear();
+        self.hook_caps.borrow_mut().clear();
         self.keybindings.borrow_mut().clear();
         self.themes.borrow_mut().clear();
         self.queue.borrow_mut().clear();
         // Start from a clean interpreter so removed scripts leave no functions
-        // behind, then give top-level code a default snapshot so it can
-        // reference editor globals while registering commands.
-        self.interp =
-            make_interpreter(&self.queue, &self.commands, &self.keybindings, &self.themes);
+        // behind, then run each script separately: functions stay available to
+        // later scripts, but registrations are attributed to their source so
+        // permissions can be enforced per plugin.
+        self.interp = make_interpreter(
+            &self.queue,
+            &self.commands,
+            &self.keybindings,
+            &self.themes,
+            &self.active_caps,
+            &self.command_caps,
+        );
         if let Some(dir) = self.base_dir.clone() {
             self.interp.set_module_base(dir);
         }
-        self.install_context(&EditorContext::default());
+        self.install_context(&EditorContext::default(), Capabilities::all());
 
-        let combined = self
-            .sources
-            .iter()
-            .map(|(_, src)| src.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if let Err(e) = self.interp.run(&combined) {
-            self.errors.push(format!("error loading scripts: {e}"));
+        for (name, source, caps) in self.sources.clone() {
+            *self.active_caps.borrow_mut() = caps;
+            let hooks_before = self.snapshot_hooks();
+            if let Err(e) = self.interp.run(&source) {
+                self.errors.push(format!("{name}: {e}"));
+            }
+            let hooks_after = self.snapshot_hooks();
+            for hook in hooks_after.difference(&hooks_before) {
+                self.hook_caps.borrow_mut().insert(hook.clone(), caps);
+            }
         }
+        *self.active_caps.borrow_mut() = Capabilities::all();
         self.queue.borrow_mut().clear();
     }
 
+    /// The lifecycle hooks currently defined by the interpreter.
+    fn snapshot_hooks(&self) -> std::collections::BTreeSet<String> {
+        LIFECYCLE_HOOKS
+            .iter()
+            .filter(|name| self.has_hook(name))
+            .map(|name| (*name).to_string())
+            .collect()
+    }
+
     /// Copies an editor snapshot into the interpreter's globals.
-    fn install_context(&mut self, ctx: &EditorContext) {
+    fn install_context(&mut self, ctx: &EditorContext, caps: Capabilities) {
+        let can_read = caps.allows(Capability::Read);
         let set = |interp: &mut Interpreter, name: &str, v: Value| interp.set_global(name, v);
+        set(&mut self.interp, "can_read_buffer", Value::Bool(can_read));
         set(&mut self.interp, "cursor", Value::Int(ctx.cursor as i64));
         set(
             &mut self.interp,
@@ -420,7 +534,11 @@ impl ScriptHost {
         set(
             &mut self.interp,
             "selected_text",
-            Value::str(ctx.selected_text.clone()),
+            Value::str(if can_read {
+                ctx.selected_text.clone()
+            } else {
+                String::new()
+            }),
         );
         set(&mut self.interp, "line", Value::Int(ctx.line as i64));
         set(&mut self.interp, "col", Value::Int(ctx.col as i64));
@@ -444,7 +562,11 @@ impl ScriptHost {
         set(
             &mut self.interp,
             "document_text",
-            Value::str(ctx.doc_text.clone()),
+            Value::str(if can_read {
+                ctx.doc_text.clone()
+            } else {
+                String::new()
+            }),
         );
     }
 
@@ -492,24 +614,53 @@ impl ScriptHost {
     }
 
     /// Runs a command by title, returning the actions it requested.
+    ///
+    /// Actions that need a capability the registering script was not granted
+    /// are dropped and recorded in [`ScriptHost::denied`].
     pub fn run_command(&mut self, title: &str, ctx: &EditorContext) -> Vec<EditorAction> {
         let Some(info) = self.commands.borrow().get(title).cloned() else {
             return Vec::new();
         };
-        self.install_context(ctx);
+        let caps = self
+            .command_caps
+            .borrow()
+            .get(title)
+            .copied()
+            .unwrap_or_else(Capabilities::all);
+        *self.active_caps.borrow_mut() = caps;
+        self.denied.clear();
+        self.install_context(ctx, caps);
         self.queue.borrow_mut().clear();
         if let Err(e) = self.interp.eval(&format!("{}()", info.fn_name)) {
             self.errors.push(format!("{title}: {e}"));
         }
-        std::mem::take(&mut *self.queue.borrow_mut())
+        let actions = std::mem::take(&mut *self.queue.borrow_mut());
+        self.filter(actions, caps)
+    }
+
+    /// Drains the capabilities requested but denied during the last run.
+    pub fn take_denied(&mut self) -> Vec<Capability> {
+        std::mem::take(&mut self.denied)
+    }
+
+    fn filter(&mut self, actions: Vec<EditorAction>, caps: Capabilities) -> Vec<EditorAction> {
+        let (allowed, denied) = filter_actions(actions, caps);
+        for cap in denied {
+            if !self.denied.contains(&cap) {
+                self.denied.push(cap);
+            }
+        }
+        allowed
     }
 
     /// Evaluates a snippet of TextWrite against the current editor snapshot.
     ///
     /// Actions requested by the snippet are available afterwards via
-    /// [`take_actions`](Self::take_actions).
+    /// [`take_actions`](Self::take_actions). Interactive snippets run with full
+    /// capabilities; they are typed by the user, not loaded from a plugin.
     pub fn eval(&mut self, source: &str, ctx: &EditorContext) -> textwrite::Result<Value> {
-        self.install_context(ctx);
+        *self.active_caps.borrow_mut() = Capabilities::all();
+        self.install_context(ctx, Capabilities::all());
         self.queue.borrow_mut().clear();
         self.interp.eval(source)
     }
@@ -528,18 +679,31 @@ impl ScriptHost {
     /// editor snapshot, returning the actions it queued.
     ///
     /// A missing hook is not an error; a failing hook is recorded in
-    /// [`ScriptHost::errors`] and produces a message action.
+    /// [`ScriptHost::errors`] and produces a message action. Actions are
+    /// filtered against the grant of the script that defines the hook.
     pub fn run_hook(&mut self, name: &str, ctx: &EditorContext) -> Vec<EditorAction> {
         if !self.has_hook(name) {
             return Vec::new();
         }
-        self.install_context(ctx);
+        let caps = self
+            .hook_caps
+            .borrow()
+            .get(name)
+            .copied()
+            .unwrap_or_else(Capabilities::all);
+        if !caps.allows(Capability::Hooks) {
+            return Vec::new();
+        }
+        *self.active_caps.borrow_mut() = caps;
+        self.denied.clear();
+        self.install_context(ctx, caps);
         self.queue.borrow_mut().clear();
         if let Err(e) = self.interp.eval(&format!("{name}()")) {
             self.errors.push(format!("hook {name}: {e}"));
             return vec![EditorAction::Message(format!("{name} failed: {e}"))];
         }
-        std::mem::take(&mut *self.queue.borrow_mut())
+        let actions = std::mem::take(&mut *self.queue.borrow_mut());
+        self.filter(actions, caps)
     }
 
     /// Compiles a `.tw`/`.ft` file: parses it and resolves (recursively) every module
@@ -559,7 +723,8 @@ impl ScriptHost {
     ) -> textwrite::Result<Vec<EditorAction>> {
         let (source, dir) = read_script(path)?;
         self.interp.set_module_base(dir);
-        self.install_context(ctx);
+        *self.active_caps.borrow_mut() = Capabilities::all();
+        self.install_context(ctx, Capabilities::all());
         self.queue.borrow_mut().clear();
         self.interp.run(&source)?;
         Ok(std::mem::take(&mut *self.queue.borrow_mut()))
@@ -595,12 +760,16 @@ fn make_interpreter(
     commands: &Commands,
     keybindings: &Keybinds,
     themes: &Themes,
+    caps: &ActiveCaps,
+    command_caps: &CommandCaps,
 ) -> Interpreter {
     let host = EditorHost {
         queue: queue.clone(),
         commands: commands.clone(),
         keybindings: keybindings.clone(),
         themes: themes.clone(),
+        caps: caps.clone(),
+        command_caps: command_caps.clone(),
     };
     let mut interp = Interpreter::with_output(Box::new(std::io::sink()));
     interp.set_host(Rc::new(RefCell::new(host)));

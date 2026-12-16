@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fast_text_plugin::{CommandInfo, KeySpec, PluginHost};
+use fast_text_plugin::{Capabilities, CommandInfo, KeySpec, PluginHost};
 use fast_text_textwrite::ScriptHost;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -80,6 +80,8 @@ pub struct PluginEntry {
     pub description: String,
     pub commands: Vec<CommandInfo>,
     pub keybindings: Vec<(KeySpec, String)>,
+    /// The capabilities this plugin is allowed to use.
+    pub permissions: Capabilities,
     /// Load error, if the plugin failed to run in isolation.
     pub error: Option<String>,
 }
@@ -493,7 +495,7 @@ impl PluginManager {
                     let Ok(source) = fs::read_to_string(&entry.path) else {
                         continue;
                     };
-                    plugins.add_plugin(&entry.name, &source);
+                    plugins.add_plugin_with(&entry.name, &source, entry.permissions);
                 }
                 PluginKind::TextWrite => {
                     let Ok(source) = fs::read_to_string(&entry.path) else {
@@ -502,14 +504,18 @@ impl PluginManager {
                     if let Some(dir) = entry.path.parent() {
                         scripts.set_module_dir(dir);
                     }
-                    scripts.add_script(&entry.name, &source);
+                    scripts.add_script_with(&entry.name, &source, entry.permissions);
                 }
                 PluginKind::FtPackage => {
                     if let Ok(ext) = fast_text_ft::FtExtension::load_dir(&entry.path) {
                         if let Some(main) = &ext.main_script {
                             if let Ok(source) = fs::read_to_string(main) {
                                 scripts.set_module_dir(&ext.root);
-                                scripts.add_script(&ext.display_name(), &source);
+                                scripts.add_script_with(
+                                    &ext.display_name(),
+                                    &source,
+                                    entry.permissions,
+                                );
                             }
                         }
                     }
@@ -688,6 +694,7 @@ fn inspect(path: PathBuf, kind: PluginKind, name: String) -> PluginEntry {
         description: String::new(),
         commands: Vec::new(),
         keybindings: Vec::new(),
+        permissions: Capabilities::all(),
         error: None,
     };
 
@@ -703,15 +710,22 @@ fn inspect(path: PathBuf, kind: PluginKind, name: String) -> PluginEntry {
                 } else {
                     ext.manifest.extension.description.clone()
                 };
+                match ft_permissions(&ext.manifest) {
+                    Ok(caps) => entry.permissions = caps,
+                    Err(e) => {
+                        entry.permissions = Capabilities::none();
+                        entry.error = Some(e);
+                    }
+                }
                 if let Some(main) = &ext.main_script {
                     match fs::read_to_string(main) {
                         Ok(source) => {
                             let mut host = ScriptHost::new();
                             host.set_module_dir(&ext.root);
-                            host.add_script(&entry.name, &source);
+                            host.add_script_with(&entry.name, &source, entry.permissions);
                             entry.commands = host.commands();
                             entry.keybindings = host.keybindings();
-                            entry.error = host.errors.into_iter().next();
+                            entry.error = entry.error.or_else(|| host.errors.into_iter().next());
                         }
                         Err(e) => entry.error = Some(format!("cannot read main script: {e}")),
                     }
@@ -729,27 +743,51 @@ fn inspect(path: PathBuf, kind: PluginKind, name: String) -> PluginEntry {
         return entry;
     };
     entry.description = describe(&source);
+    match script_permissions(&source) {
+        Ok(caps) => entry.permissions = caps,
+        Err(e) => {
+            entry.permissions = Capabilities::none();
+            entry.error = Some(e);
+        }
+    }
     match kind {
         PluginKind::Rhai => {
             let mut host = PluginHost::new();
-            host.add_plugin(&entry.name, &source);
+            host.add_plugin_with(&entry.name, &source, entry.permissions);
             entry.commands = host.commands();
             entry.keybindings = host.keybindings();
-            entry.error = host.errors.into_iter().next();
+            entry.error = entry.error.or_else(|| host.errors.into_iter().next());
         }
         PluginKind::TextWrite => {
             let mut host = ScriptHost::new();
             if let Some(dir) = entry.path.parent() {
                 host.set_module_dir(dir);
             }
-            host.add_script(&entry.name, &source);
+            host.add_script_with(&entry.name, &source, entry.permissions);
             entry.commands = host.commands();
             entry.keybindings = host.keybindings();
-            entry.error = host.errors.into_iter().next();
+            entry.error = entry.error.or_else(|| host.errors.into_iter().next());
         }
         PluginKind::FtPackage => {}
     }
     entry
+}
+
+/// The grant declared by a script's leading comment, defaulting to full
+/// access when it declares nothing.
+fn script_permissions(source: &str) -> Result<Capabilities, String> {
+    Ok(Capabilities::from_source_directive(source)?.unwrap_or_else(Capabilities::all))
+}
+
+/// The grant declared by an `.ft` manifest, defaulting to full access when the
+/// `[permissions]` table is absent.
+fn ft_permissions(manifest: &fast_text_ft::FtManifest) -> Result<Capabilities, String> {
+    match manifest.permission_names() {
+        // An explicit but empty table means "no capabilities".
+        Some(names) if names.is_empty() => Ok(Capabilities::none()),
+        Some(names) => Capabilities::parse_list(&names.join(", ")),
+        None => Ok(Capabilities::all()),
+    }
 }
 
 /// The first comment line of a script, used as its description.
@@ -806,6 +844,7 @@ fn write_disabled(path: &Path, set: &BTreeSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fast_text_plugin::Capability;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -895,6 +934,60 @@ mod tests {
         assert!(manager.entries[0].enabled);
         let text = fs::read_to_string(dir.path().join("state/plugins.disabled")).unwrap();
         assert!(!text.contains("cursor.tw"));
+    }
+
+    #[test]
+    fn a_permission_directive_narrows_the_grant() {
+        let dir = TempDir::new();
+        write(
+            dir.path(),
+            "locked.tw",
+            "# permissions: read, message\nfn shout() { insert(\"HELLO\") }\ncommand(\"Shout\", \"shout\")\n",
+        );
+
+        let manager = PluginManager::discover(vec![dir.path().to_path_buf()], None);
+        let entry = &manager.entries[0];
+        // `message` is not a capability name, so the directive is rejected and
+        // the plugin gets nothing.
+        assert_eq!(entry.permissions, Capabilities::none());
+        assert!(entry.error.as_deref().unwrap_or("").contains("message"));
+
+        write(
+            dir.path(),
+            "locked.tw",
+            "// permissions: read, edit, commands\nfn shout() { insert(\"HELLO\") }\ncommand(\"Shout\", \"shout\")\n",
+        );
+        let manager = PluginManager::discover(vec![dir.path().to_path_buf()], None);
+        let entry = &manager.entries[0];
+        assert!(entry.permissions.allows(Capability::Edit));
+        assert!(!entry.permissions.allows(Capability::Save));
+        assert_eq!(entry.error, None);
+
+        let (_, scripts) = manager.build_hosts();
+        assert!(scripts.has_command("Shout"));
+    }
+
+    #[test]
+    fn an_ft_manifest_declares_permissions() {
+        let dir = TempDir::new();
+        let package = dir.path().join("locked-ext");
+        fs::create_dir_all(&package).unwrap();
+        write(
+            &package,
+            "ft.toml",
+            "[extension]\nname = \"locked\"\nmain = \"main.ft\"\n\n[permissions]\nread = true\ncommands = true\n",
+        );
+        write(
+            &package,
+            "main.ft",
+            "fn go() { insert(\"x\") }\ncommand(\"Go\", \"go\")\n",
+        );
+
+        let manager = PluginManager::discover(vec![dir.path().to_path_buf()], None);
+        let entry = &manager.entries[0];
+        assert!(entry.permissions.allows(Capability::Read));
+        assert!(entry.permissions.allows(Capability::Commands));
+        assert!(!entry.permissions.allows(Capability::Edit));
     }
 
     #[test]
