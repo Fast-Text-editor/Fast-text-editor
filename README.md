@@ -22,7 +22,7 @@
 ## Why Fast Text?
 
 - **One Engine, Three Frontends:** The same rope-based core, themes, and keybindings power Terminal (`ratatui`), Desktop (`egui`), and Browser (WASM).
-- **Batteries Included, Zero Config:** Built-in LSP auto-detection, 340+ languages, an embedded PTY terminal (`Alt+C`), and 51 ready-to-use plugins.
+- **Batteries Included, Zero Config:** Built-in LSP auto-detection, 340+ languages, an embedded PTY terminal (`Alt+C`), and 47 ready-to-use plugins.
 - **Programmable Automations (TextWrite):** Script edits, custom themes, and timed UI automations in a clean, built-in language (or Rhai).
 - **Optional Vim Layer (`Alt+V`):** Switch seamlessly between modern editor shortcuts and Vim modal editing.
 - **Sandboxed Plugins:** Scripts declare capabilities (`read`, `edit`, `save`, …) in a leading comment or `ft.toml`; anything outside the grant is refused and reported.
@@ -104,7 +104,7 @@ fast-text/
 | **Core model** | Rope-based buffer (`ropey`) with persistent undo, multi-cursor, and fuzzy matching |
 | **Syntax** | Dependency-free, stateful line highlighter; curated core + 340+ generated language entries from Helix |
 | **Frontends** | 1 engine, 3 user frontends (TUI, GUI, WASM) + embeddable core crate |
-| **Extensibility** | 51 first-party TextWrite plugins, Rhai/TextWrite scripting, custom TOML themes |
+| **Extensibility** | 47 first-party TextWrite plugins, Rhai/TextWrite scripting, custom TOML themes |
 | **LSP** | Built-in client with auto-detection and install hints; `FAST_TEXT_LSP=0` disables it |
 
 > Exact binary size/startup depend on platform and build flags. Fast Text avoids heavy C syntax-binding dependencies and keeps editing logic in a shared Rust core.
@@ -124,7 +124,7 @@ fast-text/
 - **Fuzzy file finder** (`Ctrl+F`) and **command palette** (`Ctrl+P`).
 
 ### Plugins, themes, and scripting
-- **51 first-party plugins** installable from the plugin manager (`Alt+M`).
+- **47 first-party plugins** installable from the plugin manager (`Alt+M`).
 - **11 built-in themes** + custom TOML themes in `~/.config/fast-text/themes/`.
 - **TextWrite** for scripts/automations (`Ctrl+E`, `Alt+R`) and **Rhai** for plugins.
 

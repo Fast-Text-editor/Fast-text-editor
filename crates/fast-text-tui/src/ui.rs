@@ -2986,6 +2986,29 @@ mod tests {
     }
 
     #[test]
+    fn the_run_button_is_drawn_and_clickable() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut app = App::new(vec![]);
+        let out = render(&mut app, 80, 24);
+        assert!(out.contains("Run"), "output was:\n{out}");
+        assert!(app.run_hit.width > 0);
+
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: app.run_hit.x + 1,
+            row: app.run_hit.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        // The welcome buffer is untitled, so Run explains what is missing.
+        assert!(app.is_error);
+        assert!(app
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Save the buffer first"));
+    }
+
+    #[test]
     fn renders_welcome_text_and_status() {
         let mut app = App::new(vec![]);
         let out = render(&mut app, 80, 24);

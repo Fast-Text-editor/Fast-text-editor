@@ -4779,7 +4779,7 @@ impl App {
 
     /// `F9`: toggles a breakpoint on the caret line and tells the adapter.
     pub fn toggle_breakpoint(&mut self) {
-        let Some(path) = self.editor().doc.path().map(PathBuf::from) else {
+        let Some(path) = self.editor().doc.path().map(canonical) else {
             self.set_error("Breakpoints need a file on disk");
             return;
         };
@@ -4815,7 +4815,8 @@ impl App {
         self.editors
             .get(editor)
             .and_then(|e| e.doc.path())
-            .and_then(|path| self.breakpoints.get(path))
+            .map(canonical)
+            .and_then(|path| self.breakpoints.get(&path))
             .is_some_and(|lines| lines.contains(&line))
     }
 
