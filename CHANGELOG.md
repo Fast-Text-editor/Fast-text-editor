@@ -4,6 +4,18 @@ All notable changes to Fast Text are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.6] - 2026-12-17
+
+### Added
+
+- **Rusk runner**: `.rk`/`.rusk` files run with the Rusk interpreter from the Run button or `Ctrl+F5`.
+- **More TextWrite**: `str_repeat`, `pad_left`, `pad_right`, `trim_start`, `trim_end`, `capitalize`, `ord`, `chr`, `is_digit`, `is_alpha`, `is_space`, `sum`, `unique`, `flatten`, `zip`, `enumerate`, `clamp`, and dependency-free `json_encode`/`json_decode`.
+
+### Fixed
+
+- **CI annotations**: the annotation step no longer fails the job when there is nothing to annotate, and rustdoc errors are annotated too.
+- **Location picker test**: compares canonical paths, so it passes on macOS and Windows where the temporary directory resolves differently.
+
 ## [0.9.5] - 2026-12-17
 
 ### Added
