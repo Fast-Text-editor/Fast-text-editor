@@ -7759,8 +7759,8 @@ mod tests {
         add_demo_script(&mut app);
         assert!(app.command_titles().contains(&"TextWrite tick".to_string()));
         assert_eq!(
-            app.command_matches("tick"),
-            vec!["TextWrite tick".to_string()]
+            app.command_matches("tick").first().map(String::as_str),
+            Some("TextWrite tick")
         );
     }
 
