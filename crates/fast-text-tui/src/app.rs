@@ -7658,7 +7658,9 @@ mod tests {
         );
         assert!(app.picker.is_open());
         app.handle_key(key(KeyCode::Enter));
-        assert_eq!(app.editor().doc.path(), Some(path.as_path()));
+        // `path_to_uri` canonicalises, and the editor opens the decoded URI.
+        let expected = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        assert_eq!(app.editor().doc.path(), Some(expected.as_path()));
         assert_eq!(app.editor().doc.cursor_position().line, 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
