@@ -90,12 +90,14 @@ jobs:
         shell: bash
         run: |
           # Surface failing tests as check-run annotations so they are visible
-          # without downloading the full job log.
-          grep -E '^(test .* FAILED|test result: FAILED|---- .* stdout ----|thread .* panicked)' \
-            test-output.log | head -120 | while IFS= read -r line; do
-              echo "::error title=Fast Text test failure::$line"
-            done
-          grep -E '^error(\[E[0-9]+\])?:' test-output.log | head -40 | while IFS= read -r line; do
+          # without downloading the full job log. Never fail this step itself:
+          # an empty grep is the normal case for some failures.
+          [ -f test-output.log ] || exit 0
+          { grep -E '^(test .* FAILED|test result: FAILED|---- .* stdout ----|thread .* panicked)' \
+              test-output.log || true; } | head -120 | while IFS= read -r line; do
+            echo "::error title=Fast Text test failure::$line"
+          done
+          { grep -E '^error(\[E[0-9]+\])?:' test-output.log || true; } | head -40 | while IFS= read -r line; do
             echo "::error title=Fast Text build error::$line"
           done
 
