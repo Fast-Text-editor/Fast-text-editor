@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use crate::error::{Error, Result, Span};
 use crate::interp::Interpreter;
-use crate::value::{map_get, Value};
+use crate::value::{map_get, map_insert, Value};
 
 /// Every builtin's canonical name.
 pub const BUILTINS: &[&str] = &[
@@ -28,6 +28,7 @@ pub const BUILTINS: &[&str] = &[
     "round",
     "sqrt",
     "pow",
+    "clamp",
     // Sequences
     "range",
     "push",
@@ -48,6 +49,11 @@ pub const BUILTINS: &[&str] = &[
     "values",
     "has",
     "get",
+    "sum",
+    "unique",
+    "flatten",
+    "zip",
+    "enumerate",
     // Strings
     "upper",
     "lower",
@@ -58,6 +64,20 @@ pub const BUILTINS: &[&str] = &[
     "chars",
     "lines",
     "words",
+    "str_repeat",
+    "pad_left",
+    "pad_right",
+    "trim_start",
+    "trim_end",
+    "capitalize",
+    "ord",
+    "chr",
+    "is_digit",
+    "is_alpha",
+    "is_space",
+    // Data
+    "json_encode",
+    "json_decode",
     // Higher order
     "map",
     "filter",
@@ -303,6 +323,29 @@ impl Interpreter {
                     }
                 }
                 Ok(best)
+            }
+            "clamp" => {
+                let value = need(&args, 0, "clamp", span)?;
+                let low = need(&args, 1, "clamp", span)?;
+                let high = need(&args, 2, "clamp", span)?;
+                let v = as_number(&value, "clamp", span)?;
+                let lo = as_number(&low, "clamp", span)?;
+                let hi = as_number(&high, "clamp", span)?;
+                if lo > hi {
+                    return Err(Error::runtime(
+                        "`clamp` needs the minimum before the maximum",
+                        span,
+                    ));
+                }
+                let clamped = v.max(lo).min(hi);
+                let all_int = matches!(value, Value::Int(_))
+                    && matches!(low, Value::Int(_))
+                    && matches!(high, Value::Int(_));
+                if all_int {
+                    Ok(Value::Int(clamped as i64))
+                } else {
+                    Ok(Value::Float(clamped))
+                }
             }
 
             // --- Sequences -------------------------------------------------
@@ -649,6 +692,117 @@ impl Interpreter {
                     )),
                 }
             }
+            "sum" => {
+                let seq = need(&args, 0, "sum", span)?;
+                let items = match &seq {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(Error::runtime(
+                            format!("`sum` expects a list, found {}", other.type_name()),
+                            span,
+                        ))
+                    }
+                };
+                let mut ints = 0i64;
+                let mut floats = 0f64;
+                let mut any_float = false;
+                for item in items {
+                    match item {
+                        Value::Int(n) => {
+                            ints += n;
+                            floats += n as f64;
+                        }
+                        Value::Float(f) => {
+                            any_float = true;
+                            floats += f;
+                        }
+                        other => {
+                            return Err(Error::runtime(
+                                format!("`sum` cannot add a {}", other.type_name()),
+                                span,
+                            ))
+                        }
+                    }
+                }
+                Ok(if any_float {
+                    Value::Float(floats)
+                } else {
+                    Value::Int(ints)
+                })
+            }
+            "unique" => {
+                let seq = need(&args, 0, "unique", span)?;
+                let items = match &seq {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(Error::runtime(
+                            format!("`unique` expects a list, found {}", other.type_name()),
+                            span,
+                        ))
+                    }
+                };
+                let mut out: Vec<Value> = Vec::new();
+                for item in items {
+                    if !out.iter().any(|seen| seen.deep_eq(&item)) {
+                        out.push(item);
+                    }
+                }
+                Ok(Value::list(out))
+            }
+            "flatten" => {
+                let seq = need(&args, 0, "flatten", span)?;
+                let items = match &seq {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(Error::runtime(
+                            format!("`flatten` expects a list, found {}", other.type_name()),
+                            span,
+                        ))
+                    }
+                };
+                let mut out = Vec::new();
+                for item in items {
+                    match item {
+                        Value::List(inner) => out.extend(inner.borrow().iter().cloned()),
+                        other => out.push(other),
+                    }
+                }
+                Ok(Value::list(out))
+            }
+            "zip" => {
+                let left = need(&args, 0, "zip", span)?;
+                let right = need(&args, 1, "zip", span)?;
+                let (Value::List(a), Value::List(b)) = (&left, &right) else {
+                    return Err(Error::runtime("`zip` expects two lists", span));
+                };
+                let a = a.borrow().clone();
+                let b = b.borrow().clone();
+                Ok(Value::list(
+                    a.iter()
+                        .zip(b.iter())
+                        .map(|(x, y)| Value::list(vec![x.clone(), y.clone()]))
+                        .collect(),
+                ))
+            }
+            "enumerate" => {
+                let seq = need(&args, 0, "enumerate", span)?;
+                let items = match &seq {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(Error::runtime(
+                            format!("`enumerate` expects a list, found {}", other.type_name()),
+                            span,
+                        ))
+                    }
+                };
+                Ok(Value::list(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, item)| Value::list(vec![Value::Int(i as i64), item]))
+                        .collect(),
+                ))
+            }
 
             // --- Strings ---------------------------------------------------
             "upper" => Ok(Value::str(
@@ -691,6 +845,86 @@ impl Interpreter {
                 Ok(Value::list(
                     text.split_whitespace().map(Value::str).collect(),
                 ))
+            }
+            "str_repeat" => {
+                let text = as_text(&need(&args, 0, "str_repeat", span)?, "str_repeat", span)?;
+                let count = as_index(&need(&args, 1, "str_repeat", span)?, "str_repeat", span)?
+                    .max(0) as usize;
+                if text.len().saturating_mul(count) > 10_000_000 {
+                    return Err(Error::runtime("`str_repeat` result is too large", span));
+                }
+                Ok(Value::str(text.repeat(count)))
+            }
+            "pad_left" | "pad_right" => {
+                let text = as_text(&need(&args, 0, name, span)?, name, span)?;
+                let width = as_index(&need(&args, 1, name, span)?, name, span)?.max(0) as usize;
+                let fill = match args.get(2) {
+                    Some(value) => as_text(value, name, span)?.chars().next().unwrap_or(' '),
+                    None => ' ',
+                };
+                let padding: String = std::iter::repeat(fill)
+                    .take(width.saturating_sub(text.chars().count()))
+                    .collect();
+                Ok(Value::str(if name == "pad_left" {
+                    padding + &text
+                } else {
+                    text + &padding
+                }))
+            }
+            "trim_start" => Ok(Value::str(
+                as_text(&need(&args, 0, "trim_start", span)?, "trim_start", span)?.trim_start(),
+            )),
+            "trim_end" => Ok(Value::str(
+                as_text(&need(&args, 0, "trim_end", span)?, "trim_end", span)?.trim_end(),
+            )),
+            "capitalize" => {
+                let text = as_text(&need(&args, 0, "capitalize", span)?, "capitalize", span)?;
+                let mut chars = text.chars();
+                let out = match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                };
+                Ok(Value::str(out))
+            }
+            "ord" => {
+                let text = as_text(&need(&args, 0, "ord", span)?, "ord", span)?;
+                match text.chars().next() {
+                    Some(c) => Ok(Value::Int(c as i64)),
+                    None => Err(Error::runtime("`ord` needs a non-empty string", span)),
+                }
+            }
+            "chr" => {
+                let code = as_index(&need(&args, 0, "chr", span)?, "chr", span)?;
+                if code < 0 {
+                    return Err(Error::runtime("`chr` needs a positive code point", span));
+                }
+                match char::from_u32(code as u32) {
+                    Some(c) => Ok(Value::str(c.to_string())),
+                    None => Err(Error::runtime(
+                        format!("{code} is not a valid Unicode code point"),
+                        span,
+                    )),
+                }
+            }
+            "is_digit" | "is_alpha" | "is_space" => {
+                let text = as_text(&need(&args, 0, name, span)?, name, span)?;
+                let ok = !text.is_empty()
+                    && text.chars().all(|c| match name {
+                        "is_digit" => c.is_ascii_digit(),
+                        "is_alpha" => c.is_alphabetic(),
+                        _ => c.is_whitespace(),
+                    });
+                Ok(Value::Bool(ok))
+            }
+
+            // --- Data ------------------------------------------------------
+            "json_encode" => {
+                let value = need(&args, 0, "json_encode", span)?;
+                Ok(Value::str(json_encode(&value)))
+            }
+            "json_decode" => {
+                let text = as_text(&need(&args, 0, "json_decode", span)?, "json_decode", span)?;
+                json_parse(&text)
             }
 
             // --- Functional -----------------------------------------------
@@ -854,5 +1088,241 @@ fn read_line_stdin() -> Option<String> {
             Some(line)
         }
         Err(_) => None,
+    }
+}
+
+// --- JSON helpers ----------------------------------------------------------
+
+/// Encodes a TextWrite value as JSON. Functions become `null`.
+fn json_encode(value: &Value) -> String {
+    match value {
+        Value::None => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => {
+            if f.is_finite() {
+                format!("{f}")
+            } else {
+                "null".to_string()
+            }
+        }
+        Value::Str(s) => json_quote(s),
+        Value::List(items) => {
+            let parts: Vec<String> = items.borrow().iter().map(json_encode).collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Map(entries) => {
+            let parts: Vec<String> = entries
+                .borrow()
+                .iter()
+                .map(|(key, value)| format!("{}:{}", json_quote(key), json_encode(value)))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Func(_) | Value::Builtin(_) => "null".to_string(),
+    }
+}
+
+fn json_quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Parses a JSON document into TextWrite values (objects become maps).
+fn json_parse(text: &str) -> Result<Value> {
+    let mut parser = JsonParser {
+        chars: text.chars().collect(),
+        pos: 0,
+    };
+    let value = parser.value()?;
+    parser.skip_ws();
+    if parser.pos != parser.chars.len() {
+        return Err(parser.error("trailing characters"));
+    }
+    Ok(value)
+}
+
+struct JsonParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl JsonParser {
+    fn error(&self, problem: &str) -> Error {
+        Error::runtime(
+            format!("invalid JSON at character {}: {problem}", self.pos),
+            Span::zero(),
+        )
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek();
+        if c.is_some() {
+            self.pos += 1;
+        }
+        c
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(c) if c.is_whitespace()) {
+            self.pos += 1;
+        }
+    }
+
+    fn expect(&mut self, want: char) -> Result<()> {
+        if self.bump() == Some(want) {
+            Ok(())
+        } else {
+            Err(self.error(&format!("expected `{want}`")))
+        }
+    }
+
+    fn value(&mut self) -> Result<Value> {
+        self.skip_ws();
+        match self.peek() {
+            Some('{') => self.object(),
+            Some('[') => self.array(),
+            Some('"') => Ok(Value::str(self.string()?)),
+            Some('t') => self.literal("true", Value::Bool(true)),
+            Some('f') => self.literal("false", Value::Bool(false)),
+            Some('n') => self.literal("null", Value::None),
+            Some(c) if c == '-' || c.is_ascii_digit() => self.number(),
+            Some(c) => Err(self.error(&format!("unexpected `{c}`"))),
+            None => Err(self.error("unexpected end of input")),
+        }
+    }
+
+    fn literal(&mut self, word: &str, value: Value) -> Result<Value> {
+        for want in word.chars() {
+            self.expect(want)?;
+        }
+        Ok(value)
+    }
+
+    fn array(&mut self) -> Result<Value> {
+        self.expect('[')?;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(']') {
+            self.bump();
+            return Ok(Value::list(items));
+        }
+        loop {
+            items.push(self.value()?);
+            self.skip_ws();
+            match self.bump() {
+                Some(',') => continue,
+                Some(']') => return Ok(Value::list(items)),
+                _ => return Err(self.error("expected `,` or `]`")),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<Value> {
+        self.expect('{')?;
+        let map = Value::map(Vec::new());
+        let Value::Map(entries) = &map else {
+            unreachable!()
+        };
+        self.skip_ws();
+        if self.peek() == Some('}') {
+            self.bump();
+            return Ok(map);
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string()?;
+            self.skip_ws();
+            self.expect(':')?;
+            let value = self.value()?;
+            map_insert(entries, &key, value);
+            self.skip_ws();
+            match self.bump() {
+                Some(',') => continue,
+                Some('}') => return Ok(map),
+                _ => return Err(self.error("expected `,` or `}`")),
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<String> {
+        self.expect('"')?;
+        let mut out = String::new();
+        loop {
+            match self.bump() {
+                Some('"') => return Ok(out),
+                Some('\\') => match self.bump() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('/') => out.push('/'),
+                    Some('b') => out.push('\u{0008}'),
+                    Some('f') => out.push('\u{000c}'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('u') => out.push(self.unicode_escape()?),
+                    _ => return Err(self.error("bad escape")),
+                },
+                Some(c) => out.push(c),
+                None => return Err(self.error("unterminated string")),
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32> {
+        let mut n = 0u32;
+        for _ in 0..4 {
+            let c = self.bump().ok_or_else(|| self.error("short \\u escape"))?;
+            n = n * 16 + c.to_digit(16).ok_or_else(|| self.error("bad \\u escape"))?;
+        }
+        Ok(n)
+    }
+
+    fn unicode_escape(&mut self) -> Result<char> {
+        let first = self.hex4()?;
+        if (0xD800..0xDC00).contains(&first) {
+            // A high surrogate is followed by the low half as another escape.
+            self.expect('\\')?;
+            self.expect('u')?;
+            let second = self.hex4()?;
+            let combined =
+                0x10000 + ((first - 0xD800) << 10) + (second.wrapping_sub(0xDC00) & 0x3FF);
+            return char::from_u32(combined).ok_or_else(|| self.error("bad surrogate pair"));
+        }
+        char::from_u32(first).ok_or_else(|| self.error("bad \\u escape"))
+    }
+
+    fn number(&mut self) -> Result<Value> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
+        {
+            self.pos += 1;
+        }
+        let text: String = self.chars[start..self.pos].iter().collect();
+        if text.contains('.') || text.contains('e') || text.contains('E') {
+            text.parse::<f64>()
+                .map(Value::Float)
+                .map_err(|_| self.error("bad number"))
+        } else {
+            text.parse::<i64>()
+                .map(Value::Int)
+                .map_err(|_| self.error("bad number"))
+        }
     }
 }

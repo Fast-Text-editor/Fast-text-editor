@@ -35,7 +35,7 @@ repeat 3 times {
 - **Control flow:** `if` / `else if` / `else`, `while`, `for x in ...`, `repeat N times`, `break`, `continue`, `return`.
 - **Modules:** `import "path"` merges exports into scope; `import "path" as name` namespaces them. Built-in packages like `fast-text/automator` and `.tw` files both work.
 - **Operators:** `+ - * / % **`, comparisons, `+= -= *= /= %=`, `is` / `is not` / `and` / `or` / `not`, and command-call style (`print "hi"`).
-- **Standard library:** `len`, `type`, `str`/`int`/`float`, `range`, list/map helpers (`push`, `pop`, `sort`, `keys`, `values`, `get`, `has`), string helpers (`split`, `join`, `upper`, `trim`, `replace`, ...), math (`abs`, `floor`, `sqrt`, `min`, `max`, ...), higher-order (`map`, `filter`, `reduce`, `each`, `any`, `all`), `assert`/`error`, and native file I/O. Many are also methods: `"hi".upper()`, `[3, 1, 2].sort()`.
+- **Standard library:** `len`, `type`, `str`/`int`/`float`, `range`, list/map helpers (`push`, `pop`, `sort`, `keys`, `values`, `get`, `has`, `sum`, `unique`, `flatten`, `zip`, `enumerate`), string helpers (`split`, `join`, `upper`, `trim`, `replace`, `str_repeat`, `pad_left`, `pad_right`, `capitalize`, `ord`, `chr`, ...), math (`abs`, `floor`, `sqrt`, `min`, `max`, `clamp`, ...), higher-order (`map`, `filter`, `reduce`, `each`, `any`, `all`), `json_encode`/`json_decode`, `assert`/`error`, and native file I/O. Many are also methods: `"hi".upper()`, `[3, 1, 2].sort()`.
 
 ## CLI
 

@@ -198,6 +198,7 @@ pub fn command_for(path: &Path, root: &Path) -> Option<RunCommand> {
         "js" | "mjs" | "cjs" => cmd(format!("node {file}"), "node", dir),
         "ts" | "tsx" | "mts" | "cts" => cmd(format!("npx --yes tsx {file}"), "tsx", dir),
         "go" => cmd(format!("go run {file}"), "go run", dir),
+        "rk" | "rusk" => cmd(format!("rusk {file}"), "rusk", dir),
         "sh" | "bash" => cmd(format!("bash {file}"), "bash", dir),
         "zsh" => cmd(format!("zsh {file}"), "zsh", dir),
         "rb" => cmd(format!("ruby {file}"), "ruby", dir),
@@ -239,6 +240,10 @@ mod tests {
 
         let js = command_for(Path::new("/work/a.js"), root).unwrap();
         assert!(js.line.starts_with("node "));
+
+        let rusk = command_for(Path::new("/work/main.rk"), root).unwrap();
+        assert_eq!(rusk.label, "rusk");
+        assert!(rusk.line.contains("main.rk"));
 
         assert!(command_for(Path::new("/work/notes.md"), root).is_none());
         assert!(command_for(Path::new("/work/noext"), root).is_none());

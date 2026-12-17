@@ -182,6 +182,58 @@ fn builtins() {
 }
 
 #[test]
+fn extended_builtins() {
+    assert_eq!(eval("str_repeat(\"ab\", 3)").to_display(), "ababab");
+    assert_eq!(eval("pad_left(\"7\", 3, \"0\")").to_display(), "007");
+    assert_eq!(eval("pad_right(\"ab\", 4)").to_display(), "ab  ");
+    assert_eq!(eval("trim_start(\"  x \")").to_display(), "x ");
+    assert_eq!(eval("trim_end(\"  x \")").to_display(), "  x");
+    assert_eq!(
+        eval("capitalize(\"hello world\")").to_display(),
+        "Hello world"
+    );
+    assert_eq!(eval("ord(\"A\")").to_display(), "65");
+    assert_eq!(eval("chr(66)").to_display(), "B");
+    assert_eq!(eval("is_digit(\"123\")").to_display(), "true");
+    assert_eq!(eval("is_alpha(\"a1\")").to_display(), "false");
+    assert_eq!(eval("is_space(\" \\t\")").to_display(), "true");
+    assert_eq!(eval("sum([1, 2, 3])").to_display(), "6");
+    assert_eq!(eval("sum([1, 2.5])").to_display(), "3.5");
+    assert_eq!(eval("unique([1, 2, 1, 3])").to_display(), "[1, 2, 3]");
+    assert_eq!(
+        eval("flatten([[1, 2], [3], 4])").to_display(),
+        "[1, 2, 3, 4]"
+    );
+    assert_eq!(
+        eval("zip([1, 2], [\"a\", \"b\"])").to_display(),
+        "[[1, \"a\"], [2, \"b\"]]"
+    );
+    assert_eq!(
+        eval("enumerate([\"a\", \"b\"])").to_display(),
+        "[[0, \"a\"], [1, \"b\"]]"
+    );
+    assert_eq!(eval("clamp(15, 0, 10)").to_display(), "10");
+    assert_eq!(eval("clamp(2.5, 0, 2)").to_display(), "2");
+    assert_eq!(
+        eval("json_encode({name: \"Ada\", tags: [1, true, none]})").to_display(),
+        "{\"name\":\"Ada\",\"tags\":[1,true,null]}"
+    );
+    // TextWrite strings use `{{`/`}}` for literal braces and `\"` for quotes.
+    assert_eq!(
+        eval(r#"json_encode(json_decode("{{\"a\": [1, 2.5, null, \"x\"]}}"))"#).to_display(),
+        r#"{"a":[1,2.5,null,"x"]}"#
+    );
+    assert_eq!(
+        eval(r#"get(json_decode("{{\"k\": 7}}"), "k")"#).to_display(),
+        "7"
+    );
+
+    let mut tw = Interpreter::new();
+    assert!(tw.eval_expression(r#"json_decode("{{bad")"#).is_err());
+    assert!(tw.eval_expression("clamp(1, 5, 0)").is_err());
+}
+
+#[test]
 fn functional_builtins() {
     assert_eq!(
         eval("map([1, 2, 3], fn(x) { return x * 2 })").to_display(),
