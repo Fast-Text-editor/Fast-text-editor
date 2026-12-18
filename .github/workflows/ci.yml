@@ -80,11 +80,21 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          echo "--- workspace before tests ---"
+          git status --porcelain
+          sha256sum crates/fast-text-tui/src/opencode.rs || true
+          set +e
           cargo test --no-fail-fast \
             -p fast-text-core -p fast-text-syntax -p fast-text-lsp \
             -p fast-text-plugin -p fast-text-textwrite -p textwrite \
             -p fast-text-update -p fast-text-tui -p fast-text-gui \
             2>&1 | tee test-output.log
+          status=$?
+          set -e
+          echo "--- workspace after tests ---"
+          git status --porcelain
+          sha256sum crates/fast-text-tui/src/opencode.rs || true
+          exit $status
       - name: Annotate test failures
         if: failure()
         shell: bash
