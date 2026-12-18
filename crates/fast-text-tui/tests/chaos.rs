@@ -78,9 +78,44 @@ fn render(app: &mut App) {
         .unwrap();
 }
 
+/// A throwaway workspace: random keys may open and save files, and they must
+/// never be able to touch the editor's own sources.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "ft-chaos-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn two_thousand_random_keys_never_break_the_editor() {
+    // Root the explorer (and therefore the file finder) in a sandbox: a
+    // random `Ctrl+F` … `Enter` … `Ctrl+S` sequence must only ever write here.
+    let workspace = TempDir::new("workspace");
+    std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+    std::fs::write(workspace.path().join("notes.txt"), "hello\n").unwrap();
+    std::fs::write(workspace.path().join("src/lib.rs"), "fn main() {}\n").unwrap();
+
     let mut app = App::new(vec![]);
+    app.sidebar.set_root(workspace.path().to_path_buf());
     app.set_terminal_size(100, 30);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
 
