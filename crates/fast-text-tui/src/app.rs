@@ -12,6 +12,7 @@ use fast_text_plugin::{
 use fast_text_syntax::{highlight_line, HighlightSpan, LanguageId, LineState};
 use fast_text_textwrite::ScriptHost;
 use fast_text_update::Release;
+use fast_text_vcs::VcsProvider;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -30,6 +31,7 @@ use crate::plugin_manager::{ManagerAction, PluginManager};
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::terminal::{key_bytes, ShellSession};
 use crate::theme::{normalize_name, Theme};
+use crate::vcs::VcsMark;
 
 /// A single open buffer plus its view state (scroll, highlight cache).
 pub struct Editor {
@@ -49,6 +51,16 @@ pub struct Editor {
     /// Collapsed indentation ranges. Each `(start, end)` hides the lines
     /// `start + 1 ..= end` while keeping `start` (the fold header) visible.
     pub(crate) folded: Vec<(usize, usize)>,
+    /// Committed baseline for gutter marks; `None` until loaded.
+    vcs_base: Option<String>,
+    /// True once the baseline was loaded (or found unavailable).
+    vcs_base_loaded: bool,
+    /// Buffer revision the gutter marks were computed for.
+    vcs_revision: u64,
+    /// Gutter marks by 0-based line.
+    vcs_marks: HashMap<usize, VcsMark>,
+    /// Changed blocks derived from the same baseline.
+    vcs_hunks: Vec<fast_text_vcs::HunkRange>,
 }
 
 impl Editor {
@@ -62,6 +74,11 @@ impl Editor {
             states: vec![LineState::default()],
             cached_rev: u64::MAX,
             folded: Vec::new(),
+            vcs_base: None,
+            vcs_base_loaded: false,
+            vcs_revision: u64::MAX,
+            vcs_marks: HashMap::new(),
+            vcs_hunks: Vec::new(),
         }
     }
 
@@ -112,6 +129,103 @@ impl Editor {
             self.folded
                 .retain(|(start, end)| *start < n && *end < n && end > start);
         }
+    }
+
+    // --- VCS gutter marks --------------------------------------------------
+
+    /// Drops the cached baseline so the next refresh re-reads it (after a
+    /// repository refresh or a save).
+    pub fn clear_vcs_base(&mut self) {
+        self.vcs_base = None;
+        self.vcs_base_loaded = false;
+        self.vcs_revision = u64::MAX;
+        self.vcs_marks.clear();
+        self.vcs_hunks.clear();
+    }
+
+    /// Loads the committed baseline once per file.
+    pub fn ensure_vcs_base(&mut self, provider: Option<&dyn VcsProvider>) {
+        if self.vcs_base_loaded {
+            return;
+        }
+        let Some(provider) = provider else {
+            return;
+        };
+        let Some(path) = self.doc.path() else {
+            self.vcs_base_loaded = true;
+            return;
+        };
+        // Outside the repository there is nothing to compare against.
+        if provider.relative(path).is_err() {
+            self.vcs_base_loaded = true;
+            return;
+        }
+        // An untracked file has no committed content: everything is added.
+        self.vcs_base = Some(provider.file_base_content(path).unwrap_or_default());
+        self.vcs_base_loaded = true;
+        self.vcs_revision = u64::MAX;
+    }
+
+    /// Recomputes gutter marks when the buffer changed. The diff runs in
+    /// memory against the cached baseline, never against the filesystem.
+    pub fn refresh_vcs_marks(&mut self) {
+        let rev = self.doc.buffer().revision();
+        if rev == self.vcs_revision {
+            return;
+        }
+        self.vcs_revision = rev;
+        let Some(base) = self.vcs_base.as_deref() else {
+            self.vcs_marks.clear();
+            self.vcs_hunks.clear();
+            return;
+        };
+        // Keep the per-keystroke cost bounded on very large buffers.
+        if self.doc.buffer().len_lines() > 20_000 {
+            self.vcs_marks.clear();
+            self.vcs_hunks.clear();
+            return;
+        }
+        let current = self.doc.text();
+        self.vcs_marks = crate::vcs::marks_from_diff(base, &current);
+        self.vcs_hunks = fast_text_vcs::hunks(base, &current);
+    }
+
+    /// The gutter mark for a 0-based line.
+    pub fn vcs_mark(&self, line: usize) -> Option<VcsMark> {
+        self.vcs_marks.get(&line).copied()
+    }
+
+    /// The changed blocks relative to the committed baseline.
+    pub fn vcs_hunks(&self) -> &[fast_text_vcs::HunkRange] {
+        &self.vcs_hunks
+    }
+
+    /// Reverts the hunk at `line` to the committed baseline, as one undo step.
+    pub fn revert_hunk_at(&mut self, line: usize) -> Option<fast_text_vcs::HunkRange> {
+        let hunk = self.vcs_hunks.iter().copied().find(|h| h.contains(line))?;
+        let base = self.vcs_base.as_deref()?;
+        let base_lines: Vec<&str> = base.lines().collect();
+        let last_line = self.doc.buffer().len_lines().saturating_sub(1);
+        let start_line = hunk.start.min(last_line);
+        let end_line = hunk.end.min(self.doc.buffer().len_lines());
+        let start = self.doc.index_of(Position::new(start_line, 0));
+        let end = if end_line > last_line {
+            self.doc.buffer().len_chars()
+        } else {
+            self.doc.index_of(Position::new(end_line, 0))
+        };
+        let slice = base_lines
+            .get(hunk.base_start..hunk.base_end.min(base_lines.len()))
+            .unwrap_or(&[]);
+        let text: String = slice.iter().map(|line| format!("{line}\n")).collect();
+        if text.is_empty() {
+            self.doc.delete_range(start, end);
+        } else {
+            self.doc.select(start, end);
+            self.doc.insert_str(&text);
+        }
+        self.vcs_revision = u64::MAX;
+        Some(hunk)
     }
 
     /// Leading whitespace width (tabs count as one column) for fold detection.
@@ -415,6 +529,10 @@ pub enum Prompt {
     WorkspaceSymbols {
         input: String,
     },
+    /// Message for a version-control commit.
+    CommitMessage {
+        input: String,
+    },
     /// The `:` command bar (`:w`, `:q`, `:theme …`, or a TextWrite expression).
     CommandLine {
         input: String,
@@ -471,6 +589,7 @@ impl Prompt {
             Prompt::WorkspaceSymbols { input } => {
                 Some(("Workspace symbol: ".into(), input.clone()))
             }
+            Prompt::CommitMessage { input } => Some(("Commit message: ".into(), input.clone())),
             Prompt::CommandLine { input } => Some((":".into(), input.clone())),
             Prompt::OpenFolder { input } => Some(("Open folder: ".into(), input.clone())),
             Prompt::FindInFiles { input } => Some(("Find in files: ".into(), input.clone())),
@@ -526,8 +645,13 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "Focus next pane",
     "Focus previous pane",
     "Restore default status line",
-    "Git: Refresh",
-    "Git: Status",
+    "VCS: Refresh",
+    "VCS: Status",
+    "VCS: Log",
+    "VCS: Next Hunk",
+    "VCS: Previous Hunk",
+    "VCS: Revert Hunk",
+    "VCS: Commit",
     "Git: Diff file",
     "Toggle focus mode",
     "Toggle spell check",
@@ -1091,6 +1215,8 @@ pub struct App {
     pub last_search_case: bool,
     /// True once a quit has been attempted with unsaved changes.
     pub force_quit_armed: bool,
+    /// Buffer armed for a discard-on-close confirmation: `(index, revision)`.
+    close_armed: Option<(usize, u64)>,
     /// The shape drawn for the terminal cursor.
     pub cursor_style: CursorStyle,
     /// Last known content viewport (rows, cols), updated during draw.
@@ -1174,6 +1300,8 @@ pub struct App {
     external_changes: BTreeSet<PathBuf>,
     /// When the filesystem was last checked for external changes.
     last_disk_check: Instant,
+    /// When version-control status was last polled.
+    last_vcs_refresh: Instant,
     /// True while a lifecycle hook is running, so `save()` inside
     /// `on_buffer_save` cannot recurse forever.
     in_hook: bool,
@@ -1183,8 +1311,8 @@ pub struct App {
     pub config_path: Option<PathBuf>,
     /// The generic list overlay (symbols, code actions, find in files).
     pub picker: Picker,
-    /// Git branch/diff markers for the current workspace.
-    pub git: crate::git::GitInfo,
+    /// Version-control head/status for the current workspace.
+    pub vcs: crate::vcs::VcsInfo,
     /// The open in-editor diff popup, if any.
     pub diff: Option<crate::diff::DiffView>,
     /// The active debug session, if any.
@@ -1520,6 +1648,7 @@ impl App {
             last_search: None,
             last_search_case: false,
             force_quit_armed: false,
+            close_armed: None,
             cursor_style: CursorStyle::Bar,
             viewport_rows: 20,
             viewport_cols: 80,
@@ -1560,6 +1689,7 @@ impl App {
             disk_stamps,
             external_changes: BTreeSet::new(),
             last_disk_check: Instant::now(),
+            last_vcs_refresh: Instant::now(),
             in_hook: false,
             keybindings: HashMap::new(),
             config_path: None,
@@ -1569,7 +1699,7 @@ impl App {
             find_query: String::new(),
             find_case_sensitive: false,
             find_results: Vec::new(),
-            git: crate::git::GitInfo::default(),
+            vcs: crate::vcs::VcsInfo::default(),
             diff: None,
             debug: None,
             debug_ui: crate::debug::DebugUi::default(),
@@ -1592,7 +1722,7 @@ impl App {
             lsp_install_rx: None,
             lsp_install_tx: None,
         };
-        app.refresh_git();
+        app.detect_vcs();
         app
     }
 
@@ -2157,9 +2287,7 @@ impl App {
         self.report_denied(denied);
         self.in_hook = false;
         if matches!(name, "on_buffer_open" | "on_buffer_save") {
-            self.refresh_git_for_active();
-            let root = self.sidebar.root().to_path_buf();
-            self.git.refresh_branch(&root);
+            self.refresh_vcs();
         }
     }
 
@@ -2326,19 +2454,38 @@ impl App {
                 self.begin_update_check(true);
                 true
             }
-            "Git: Refresh" => {
-                self.refresh_git();
-                let branch = self
-                    .git
-                    .branch
-                    .as_deref()
-                    .unwrap_or("not a git repo")
-                    .to_string();
-                self.set_message(format!("Git refreshed ({branch})"));
+            "VCS: Refresh" => {
+                self.refresh_vcs();
+                let label = self
+                    .vcs
+                    .head
+                    .clone()
+                    .unwrap_or_else(|| "no repository".into());
+                self.set_message(format!("VCS refreshed ({label})"));
                 true
             }
-            "Git: Status" => {
-                self.show_git_status();
+            "VCS: Status" => {
+                self.show_vcs_status();
+                true
+            }
+            "VCS: Log" => {
+                self.show_vcs_log();
+                true
+            }
+            "VCS: Next Hunk" => {
+                self.goto_hunk(true);
+                true
+            }
+            "VCS: Previous Hunk" => {
+                self.goto_hunk(false);
+                true
+            }
+            "VCS: Revert Hunk" => {
+                self.revert_hunk();
+                true
+            }
+            "VCS: Commit" => {
+                self.request_commit();
                 true
             }
             "Git: Diff file" => {
@@ -2656,17 +2803,21 @@ impl App {
                 self.custom_status = None;
                 self.set_message("Status line restored");
             }
-            "git_refresh" | "refresh_git" => {
-                self.refresh_git();
-                let branch = self
-                    .git
-                    .branch
-                    .as_deref()
-                    .unwrap_or("not a git repo")
-                    .to_string();
-                self.set_message(format!("Git refreshed ({branch})"));
+            "git_refresh" | "refresh_git" | "vcs_refresh" | "refresh_vcs" => {
+                self.refresh_vcs();
+                let label = self
+                    .vcs
+                    .head
+                    .clone()
+                    .unwrap_or_else(|| "no repository".into());
+                self.set_message(format!("VCS refreshed ({label})"));
             }
-            "git_status" => self.show_git_status(),
+            "git_status" | "vcs_status" => self.show_vcs_status(),
+            "vcs_log" | "log" => self.show_vcs_log(),
+            "vcs_next_hunk" | "next_hunk" => self.goto_hunk(true),
+            "vcs_prev_hunk" | "previous_hunk" | "prev_hunk" => self.goto_hunk(false),
+            "vcs_revert_hunk" | "revert_hunk" => self.revert_hunk(),
+            "vcs_commit" | "commit" => self.request_commit(),
             "git_diff_file" | "git_diff" => self.show_git_diff_file(),
             "toggle_focus_mode" | "focus_mode" => self.toggle_focus_mode(),
             "toggle_spell_check" | "spell_check" => self.toggle_spell_check(),
@@ -3169,6 +3320,7 @@ impl App {
         if self.last_disk_check.elapsed() >= Duration::from_secs(1) {
             self.check_disk_changes();
         }
+        self.poll_vcs();
         self.poll_update_events();
         self.poll_lsp_install_events();
         self.run_pending();
@@ -3776,48 +3928,184 @@ impl App {
         self.refresh_find_in_files();
     }
 
-    /// Refreshes git branch and active file diff marks.
-    pub fn refresh_git(&mut self) {
-        let cwd = self.sidebar.root().to_path_buf();
-        self.git.refresh_branch(&cwd);
-        self.refresh_git_for_active();
+    /// Re-detects the repository after the workspace folder changed.
+    pub fn detect_vcs(&mut self) {
+        let root = self.sidebar.root().to_path_buf();
+        self.vcs.detect(&root);
+        self.invalidate_vcs_bases();
     }
 
-    /// Refreshes git diff marks for the active file.
-    pub fn refresh_git_for_active(&mut self) {
-        if let Some(path) = self.editor().doc.path().map(PathBuf::from) {
-            self.git.refresh_file(&path);
+    /// Re-reads the head label and working-copy status, dropping cached
+    /// baselines when HEAD moved.
+    pub fn refresh_vcs(&mut self) {
+        let head = self.vcs.head.clone();
+        self.vcs.refresh();
+        if self.vcs.head != head {
+            self.invalidate_vcs_bases();
         }
     }
 
-    fn show_git_status(&mut self) {
-        let root = self.sidebar.root().to_path_buf();
-        match std::process::Command::new("git")
-            .args(["status", "--short", "--branch"])
-            .current_dir(&root)
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                let lines: Vec<String> = if text.trim().is_empty() {
-                    vec!["(clean)".to_string()]
-                } else {
-                    text.lines().map(|l| l.to_string()).collect()
+    fn invalidate_vcs_bases(&mut self) {
+        for ed in &mut self.editors {
+            ed.clear_vcs_base();
+        }
+    }
+
+    /// Moves the caret to the next or previous changed hunk.
+    fn goto_hunk(&mut self, forward: bool) {
+        let line = self.editor().doc.cursor_position().line;
+        let hunks = self.editor().vcs_hunks().to_vec();
+        if hunks.is_empty() {
+            self.set_message("No version-control changes in this buffer");
+            return;
+        }
+        let target = if forward {
+            hunks
+                .iter()
+                .find(|h| h.start > line)
+                .or_else(|| hunks.first())
+        } else {
+            hunks
+                .iter()
+                .rev()
+                .find(|h| h.start < line)
+                .or_else(|| hunks.last())
+        };
+        if let Some(hunk) = target.copied() {
+            let line = hunk
+                .start
+                .min(self.editor().doc.buffer().len_lines().saturating_sub(1));
+            let at = self.editor().doc.index_of(Position::new(line, 0));
+            self.editor_mut().doc.set_cursor(at);
+        }
+    }
+
+    /// Reverts the hunk under the caret to the committed baseline.
+    fn revert_hunk(&mut self) {
+        let line = self.editor().doc.cursor_position().line;
+        match self.editor_mut().revert_hunk_at(line) {
+            Some(hunk) => {
+                self.refresh_vcs();
+                self.set_message(format!(
+                    "Reverted lines {}-{}",
+                    hunk.start + 1,
+                    hunk.end.max(hunk.start + 1)
+                ));
+            }
+            None => self.set_message("No change under the caret"),
+        }
+    }
+
+    /// Shows the commit log in the picker.
+    fn show_vcs_log(&mut self) {
+        let Some(provider) = self.vcs.provider.as_deref() else {
+            self.set_error("No version-control repository here");
+            return;
+        };
+        let name = provider.name();
+        let commits = match provider.log(50) {
+            Ok(commits) => commits,
+            Err(e) => {
+                self.set_error(format!("{name} log failed: {e}"));
+                return;
+            }
+        };
+        if commits.is_empty() {
+            self.set_message("No commits");
+            return;
+        }
+        let items: Vec<PickerItem> = commits
+            .iter()
+            .map(|commit| {
+                let detail = match (commit.author.is_empty(), commit.when.is_empty()) {
+                    (false, false) => format!("{} · {}", commit.author, commit.when),
+                    (false, true) => commit.author.clone(),
+                    (true, false) => commit.when.clone(),
+                    _ => String::new(),
                 };
+                let mut item = PickerItem::new(format!("{} {}", commit.id, commit.summary));
+                if !detail.is_empty() {
+                    item = item.with_detail(detail);
+                }
+                item
+            })
+            .collect();
+        self.picker_kind = PickerKind::Generic;
+        self.picker_action = PickerAction::None;
+        self.picker.open(format!("{name} log"), items);
+    }
+
+    /// Asks for a commit message.
+    fn request_commit(&mut self) {
+        if self.vcs.provider.is_none() {
+            self.set_error("No version-control repository here");
+            return;
+        }
+        self.prompt = Prompt::CommitMessage {
+            input: String::new(),
+        };
+    }
+
+    /// Commits the working copy through the provider.
+    fn commit_changes(&mut self, message: &str) {
+        if message.trim().is_empty() {
+            self.set_error("Commit needs a message");
+            return;
+        }
+        let result = match self.vcs.provider.as_deref() {
+            Some(provider) => provider.commit(message.trim()),
+            None => Err("No version-control repository here".to_string()),
+        };
+        match result {
+            Ok(text) => {
                 self.console_visible = true;
-                self.console_output.push("── git status ──".to_string());
-                self.console_output.extend(lines);
-                self.set_message("Git status");
+                self.console_output.push("── commit ──".to_string());
+                for line in text.lines() {
+                    self.console_output.push(line.to_string());
+                }
+                self.refresh_vcs();
+                self.set_message("Committed");
             }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                self.set_error(if err.is_empty() {
-                    "git status failed".to_string()
-                } else {
-                    err
-                });
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    /// Polls the repository and recomputes in-memory gutter marks once a tick.
+    fn poll_vcs(&mut self) {
+        if self.last_vcs_refresh.elapsed() >= Duration::from_secs(2) {
+            self.last_vcs_refresh = Instant::now();
+            self.refresh_vcs();
+        }
+        let provider = self.vcs.provider.as_deref();
+        for ed in &mut self.editors {
+            ed.ensure_vcs_base(provider);
+            ed.refresh_vcs_marks();
+        }
+    }
+
+    /// Lists the working-copy status (Git or jj) in the terminal panel.
+    fn show_vcs_status(&mut self) {
+        let Some(provider) = self.vcs.provider.as_deref() else {
+            self.set_error("No version-control repository here");
+            return;
+        };
+        let name = provider.name();
+        let head = provider.head_label().unwrap_or_default();
+        match provider.status() {
+            Ok(entries) => {
+                self.console_visible = true;
+                self.console_output
+                    .push(format!("── {name} status ({head}) ──"));
+                if entries.is_empty() {
+                    self.console_output.push("(clean)".to_string());
+                }
+                for (path, status) in entries {
+                    self.console_output
+                        .push(format!(" {} {}", status.badge(), path.display()));
+                }
+                self.set_message(format!("{name} status"));
             }
-            Err(e) => self.set_error(format!("git status failed: {e}")),
+            Err(e) => self.set_error(format!("{name} status failed: {e}")),
         }
     }
 
@@ -4311,6 +4599,13 @@ impl App {
     }
 
     fn close_buffer(&mut self) {
+        // Never throw away unsaved work on a single key press: the first press
+        // arms the close, a second one (without edits in between) discards.
+        if self.editor().doc.is_dirty() && !self.close_armed_matches(self.active) {
+            self.arm_close(self.active);
+            return;
+        }
+        self.close_armed = None;
         if self.editors.len() == 1 {
             self.editor_mut().doc = Document::new();
             self.editor_mut().language = LanguageId::Plain;
@@ -4426,6 +4721,7 @@ impl App {
         };
         self.sidebar.set_root(dir);
         self.sidebar.show();
+        self.detect_vcs();
         let title = self.sidebar.title();
         self.set_message(format!("Explorer: {title}"));
     }
@@ -4539,7 +4835,7 @@ impl App {
                 self.panes = PaneLayout::Leaf(idx);
             }
         }
-        self.refresh_git_for_active();
+        self.refresh_vcs();
     }
 
     /// Switches to the next open tab.
@@ -4561,7 +4857,27 @@ impl App {
 
     /// Switches to the tab at `index`, if it exists.
     fn activate_tab(&mut self, index: usize) {
+        self.close_armed = None;
         self.show_editor(index);
+    }
+
+    /// Whether `index` is armed for discarding and has not been edited since.
+    fn close_armed_matches(&self, index: usize) -> bool {
+        let revision = self.editors.get(index).map(|e| e.doc.buffer().revision());
+        matches!(
+            (self.close_armed, revision),
+            (Some((armed, rev)), Some(now)) if armed == index && rev == now
+        )
+    }
+
+    /// Arms a dirty buffer for the second close press.
+    fn arm_close(&mut self, index: usize) {
+        let revision = self.editors[index].doc.buffer().revision();
+        let title = self.editors[index].title();
+        self.close_armed = Some((index, revision));
+        self.set_message(format!(
+            "{title} has unsaved changes - close again to discard, or save first"
+        ));
     }
 
     /// Closes the tab at `index`, if it exists.
@@ -4825,6 +5141,7 @@ impl App {
         }
         match self.editors[self.active].doc.save() {
             Ok(()) => {
+                self.close_armed = None;
                 self.remember_disk_stamp(self.active);
                 let _ = fast_text_core::undo::save(&self.editors[self.active].doc);
                 let title = self.editors[self.active].title();
@@ -4853,6 +5170,7 @@ impl App {
         };
         match saved {
             Ok(()) => {
+                self.close_armed = None;
                 self.remember_disk_stamp(self.active);
                 self.set_message(format!("Saved {}", path.display()));
                 self.run_buffer_hooks("on_buffer_save");
@@ -6207,6 +6525,7 @@ impl App {
             Prompt::Automation { input } => self.run_automation(&input),
             Prompt::Eval { input } => self.eval_script(&input),
             Prompt::WorkspaceSymbols { input } => self.open_workspace_symbols(&input),
+            Prompt::CommitMessage { input } => self.commit_changes(&input),
             Prompt::Watch { input } => {
                 let expression = input.trim().to_string();
                 if !expression.is_empty() {
@@ -6614,7 +6933,7 @@ impl App {
                 }
             }
             KeyCode::Char('k') if alt => self.show_hover(),
-            KeyCode::Char('s') if alt => {
+            KeyCode::Char('O') if alt => {
                 self.prompt = Prompt::WorkspaceSymbols {
                     input: String::new(),
                 }
@@ -6926,6 +7245,7 @@ fn prompt_input_mut(prompt: &mut Prompt) -> Option<&mut String> {
         | Prompt::Eval { input }
         | Prompt::Watch { input }
         | Prompt::WorkspaceSymbols { input }
+        | Prompt::CommitMessage { input }
         | Prompt::CommandLine { input }
         | Prompt::FindInFiles { input }
         | Prompt::Rename { input }
@@ -7269,6 +7589,42 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_dirty_buffer_asks_first() {
+        let mut app = empty_app();
+        app.new_buffer();
+        clear_and_type(&mut app, "precious");
+        assert!(app.editor().doc.is_dirty());
+        let count = app.editors.len();
+
+        app.handle_key(ctrl('w'));
+        assert_eq!(app.editors.len(), count, "the buffer must stay open");
+        assert!(app
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("unsaved changes"));
+
+        app.handle_key(ctrl('w'));
+        assert_eq!(app.editors.len(), count - 1, "a second press discards");
+    }
+
+    #[test]
+    fn editing_disarms_the_close_confirmation() {
+        let mut app = empty_app();
+        app.new_buffer();
+        clear_and_type(&mut app, "first");
+        let count = app.editors.len();
+
+        app.handle_key(ctrl('w'));
+        assert_eq!(app.editors.len(), count);
+        clear_and_type(&mut app, "second");
+        app.handle_key(ctrl('w'));
+        assert_eq!(app.editors.len(), count, "an edit re-arms the confirmation");
+        app.handle_key(ctrl('w'));
+        assert_eq!(app.editors.len(), count - 1);
+    }
+
+    #[test]
     fn external_changes_reload_a_clean_buffer() {
         let dir = std::env::temp_dir().join(format!("ft-live-reload-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -7355,6 +7711,25 @@ mod tests {
         assert_eq!(ed.visible_lines_between(0, 5), 3);
         ed.unfold_all();
         assert!(!ed.is_hidden(1));
+    }
+
+    #[test]
+    fn reverting_a_hunk_restores_the_baseline() {
+        let mut app = empty_app();
+        set_text(&mut app, "a\nB\nc\n");
+        {
+            let ed = app.editor_mut();
+            ed.vcs_base = Some("a\nb\nc\n".to_string());
+            ed.vcs_base_loaded = true;
+            ed.vcs_revision = u64::MAX;
+            ed.refresh_vcs_marks();
+            assert_eq!(ed.vcs_hunks().len(), 1);
+            assert_eq!(ed.vcs_mark(1), Some(crate::vcs::VcsMark::Modified));
+        }
+        let at = app.editor().doc.index_of(Position::new(1, 0));
+        app.editor_mut().doc.set_cursor(at);
+        app.revert_hunk();
+        assert_eq!(app.editor().doc.text(), "a\nb\nc\n");
     }
 
     #[test]
@@ -7688,7 +8063,10 @@ mod tests {
     #[test]
     fn alt_s_opens_the_workspace_symbol_prompt() {
         let mut app = empty_app();
-        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('O'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
         assert!(matches!(app.prompt, Prompt::WorkspaceSymbols { .. }));
     }
 

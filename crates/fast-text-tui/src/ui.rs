@@ -257,13 +257,31 @@ fn draw_sidebar(app: &mut App, frame: &mut Frame, area: Rect) {
         } else {
             Style::default().fg(app.theme.foreground)
         };
-        let spans = vec![
+        let mut spans = vec![
             Span::styled(
                 format!(" {indent}{marker}"),
                 Style::default().fg(app.theme.gutter).bg(bg),
             ),
             Span::styled(entry.name.clone(), name_style.bg(bg)),
         ];
+        if !entry.is_dir {
+            if let Some(status) = app.vcs.status_for(&entry.path) {
+                let color = match status {
+                    fast_text_vcs::FileStatus::Added | fast_text_vcs::FileStatus::Untracked => {
+                        app.theme.status_accent
+                    }
+                    fast_text_vcs::FileStatus::Deleted | fast_text_vcs::FileStatus::Conflict => {
+                        app.theme.error
+                    }
+                    fast_text_vcs::FileStatus::Renamed => app.theme.tab_active,
+                    fast_text_vcs::FileStatus::Modified => app.theme.warning,
+                };
+                spans.push(Span::styled(
+                    format!(" {}", status.badge()),
+                    Style::default().fg(color).bg(bg),
+                ));
+            }
+        }
         lines.push(Line::from(spans).style(Style::default().bg(bg)));
     }
     frame.render_widget(
@@ -806,12 +824,7 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
 
         // Gutter: diagnostic marker + line number, right-aligned.
         let diag = app.diagnostic_for_line(line_idx);
-        let git_mark = app
-            .editor()
-            .doc
-            .path()
-            .and_then(|p| app.git.marks_for(p))
-            .and_then(|m| m.get(&line_idx).copied());
+        let git_mark = app.editor().vcs_mark(line_idx);
         let (marker, marker_style) = if app.breakpoint_at(app.active, line_idx) {
             (
                 "●".to_string(),
@@ -836,9 +849,9 @@ fn draw_content(app: &mut App, frame: &mut Frame, area: Rect, focused: bool) {
                 None => match git_mark {
                     Some(m) => {
                         let color = match m {
-                            crate::git::GitMark::Added => app.theme.status_accent,
-                            crate::git::GitMark::Modified => app.theme.warning,
-                            crate::git::GitMark::Deleted => app.theme.error,
+                            crate::vcs::VcsMark::Added => app.theme.status_accent,
+                            crate::vcs::VcsMark::Modified => app.theme.warning,
+                            crate::vcs::VcsMark::Deleted => app.theme.error,
                         };
                         (
                             m.as_char().to_string(),
@@ -1131,11 +1144,17 @@ fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
         String::new()
     };
 
+    let (added, modified, deleted) = app.vcs.counts();
+    let counts = if added + modified + deleted > 0 {
+        format!(" +{added} ~{modified} -{deleted}")
+    } else {
+        String::new()
+    };
     let branch = app
-        .git
-        .branch
+        .vcs
+        .head
         .as_deref()
-        .map(|b| format!("  ⎇ {b}"))
+        .map(|b| format!("  ⎇ {b}{counts}"))
         .unwrap_or_default();
     let left = format!(
         " {}{}  v{}{}",
@@ -1288,7 +1307,7 @@ fn draw_help(app: &App, frame: &mut Frame, area: Rect) {
         Line::from(" Ctrl+Shift+C  Command palette"),
         Line::from(" Ctrl+E  Eval TextWrite"),
         Line::from(" Ctrl+Space  Complete   Alt+K  Hover   F12  Definition"),
-        Line::from(" Shift+F12  References  Ctrl+F12  Implementation  Alt+S  Symbols"),
+        Line::from(" Shift+F12  References  Ctrl+F12  Implementation  Alt+Shift+O  Symbols"),
         Line::from(" Ctrl+Shift+M  Problems   Ctrl+P  Command palette"),
         Line::from(" Ctrl+T  Toggle theme  Esc     Clear selection"),
         Line::from(" Ctrl+B  Explorer      Shift+Ctrl+O  Folder"),

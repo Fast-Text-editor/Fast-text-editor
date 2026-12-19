@@ -18,7 +18,7 @@ Fast Text uses one shared keymap across the terminal, desktop, and web frontends
 | `Ctrl+P` / `Ctrl+Shift+C` | Command palette | `Alt+:` | `:` command bar |
 | `Ctrl+Space` | Complete | `Alt+K` | Hover info |
 | `F12` | Go to definition | `Shift+F12` | Find references |
-| `Ctrl+F12` | Go to implementation | `Alt+S` | Workspace symbols |
+| `Ctrl+F12` | Go to implementation | `Alt+Shift+O` | Workspace symbols |
 | `Ctrl+Shift+M` | Problems panel | `Alt+H` | Help |
 | `Esc` | Collapse selection | `Alt+M` | Plugin manager |
 | `Ctrl+B` | Toggle explorer | `Ctrl+Shift+O` | Open folder |

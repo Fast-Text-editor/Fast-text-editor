@@ -121,6 +121,7 @@ fast-text/
 - **Embedded PTY terminal** (`Alt+C`) with ANSI, scrollback, and full-screen program support.
 - **One-click Run** (`Ctrl+F5`, or the ▶ Run button) for the active file, plus a DAP debugger: `F5` start/continue, `F9` breakpoints, `F10`/`F11` stepping, variables, watches, registers and disassembly.
 - **Nested split panes** (`ft -O ...`), tabs, mouse editing, multi-cursor, macros, find-in-files.
+- **Git and Jujutsu aware**: in-memory gutter marks, explorer badges, status counts, and hunk navigation, revert and commit commands.
 - **Fuzzy file finder** (`Ctrl+F`) and **command palette** (`Ctrl+P`).
 - **IDE navigation**: a Problems panel (`Ctrl+Shift+M`), find references (`Shift+F12`), go to implementation (`Ctrl+F12`), workspace symbols (`Alt+S`), plus *Run tests* and *Build project* commands.
 - **OpenCode integration**: a live bridge lets OpenCode read and edit the running buffer, palette commands fix the selection or file with diagnostics, and files changed on disk reload in real time (`Ctrl+R` forces it).

@@ -11,7 +11,6 @@ pub mod config;
 pub mod debug;
 pub mod diff;
 pub mod find_in_files;
-pub mod git;
 pub mod lsp;
 pub mod opencode;
 pub mod picker;
@@ -24,6 +23,7 @@ pub mod spell;
 pub mod terminal;
 pub mod theme;
 pub mod ui;
+pub mod vcs;
 
 use std::ffi::OsString;
 use std::io::stdout;
