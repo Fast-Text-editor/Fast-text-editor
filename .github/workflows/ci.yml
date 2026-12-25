@@ -87,7 +87,8 @@ jobs:
           cargo test --no-fail-fast \
             -p fast-text-core -p fast-text-syntax -p fast-text-lsp \
             -p fast-text-plugin -p fast-text-textwrite -p textwrite \
-            -p fast-text-update -p fast-text-tui -p fast-text-gui \
+            -p fast-text-update -p fast-text-vcs -p fast-text-ft \
+            -p fast-text-tui -p fast-text-gui \
             2>&1 | tee test-output.log
           status=$?
           set -e

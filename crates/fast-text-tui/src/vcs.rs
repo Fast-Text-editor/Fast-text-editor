@@ -61,7 +61,15 @@ impl VcsInfo {
     /// The status of an absolute path, if it changed.
     pub fn status_for(&self, path: &Path) -> Option<FileStatus> {
         let provider = self.provider.as_deref()?;
-        let rel = provider.relative(path).ok()?;
+        // The explorer draws this for every row on every frame, so avoid the
+        // canonicalize() syscall that `relative` makes when the path already
+        // starts with the provider's root.
+        let rel = path
+            .strip_prefix(provider.root())
+            .ok()
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .filter(|rel| !rel.is_empty())
+            .or_else(|| provider.relative(path).ok())?;
         self.status.get(&PathBuf::from(rel)).copied()
     }
 

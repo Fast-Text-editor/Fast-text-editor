@@ -93,6 +93,10 @@ fn find_with_ripgrep(root: &Path, query: &str, case_sensitive: bool) -> Option<V
     let mut cmd = Command::new("rg");
     cmd.arg("--json")
         .arg("--no-messages")
+        // ripgrep 16 requires a git repository before it honours .gitignore
+        // unless this flag is passed; the built-in walker makes no such
+        // distinction, so keep both backends consistent.
+        .arg("--no-require-git")
         .arg("--max-count")
         .arg(MAX_PER_FILE.to_string())
         .arg("--max-columns")

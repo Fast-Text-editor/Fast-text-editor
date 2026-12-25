@@ -313,6 +313,24 @@ impl VcsProvider for JjProvider {
     }
 }
 
+/// Expands Jujutsu's compact rename paths, e.g. `src/{old.rs => new.rs}`
+/// or plain `old.rs => new.rs`, to the new path (`src/new.rs`).
+fn jj_rename_target(rest: &str) -> String {
+    if let Some(open) = rest.find('{') {
+        let (prefix, braced) = rest.split_at(open);
+        let inner = &braced[1..];
+        if let Some((inside, suffix)) = inner.split_once('}') {
+            if let Some((_, new)) = inside.split_once("=> ") {
+                return format!("{prefix}{}{suffix}", new.trim());
+            }
+        }
+    }
+    match rest.split_once("=> ") {
+        Some((_, new)) => new.trim().to_string(),
+        None => rest.to_string(),
+    }
+}
+
 /// Parses `jj diff --summary` (`M path`, `A path`, `R {old => new}`).
 fn parse_jj_summary(output: &str) -> Vec<(PathBuf, FileStatus)> {
     let mut out = Vec::new();
@@ -326,10 +344,10 @@ fn parse_jj_summary(output: &str) -> Vec<(PathBuf, FileStatus)> {
         if rest.is_empty() {
             continue;
         }
-        // Renames are written `{old => new}`; keep the new name.
-        let path = match rest.split_once("=> ") {
-            Some((_, new)) => new.trim_end_matches('}').trim(),
-            None => rest,
+        let path = if code == 'R' {
+            jj_rename_target(rest)
+        } else {
+            rest.to_string()
         };
         let status = match code {
             'A' => FileStatus::Added,
@@ -812,6 +830,17 @@ mod tests {
         assert_eq!(parsed[1], (PathBuf::from("new.txt"), FileStatus::Added));
         assert_eq!(parsed[2], (PathBuf::from("old.txt"), FileStatus::Deleted));
         assert_eq!(parsed[3], (PathBuf::from("to.rs"), FileStatus::Renamed));
+
+        let nested = parse_jj_summary("R src/{from.rs => to.rs}\n");
+        assert_eq!(nested[0], (PathBuf::from("src/to.rs"), FileStatus::Renamed));
+    }
+
+    #[test]
+    fn jj_rename_targets_expand_brace_syntax() {
+        assert_eq!(jj_rename_target("{old.rs => new.rs}"), "new.rs");
+        assert_eq!(jj_rename_target("src/{old.rs => new.rs}"), "src/new.rs");
+        assert_eq!(jj_rename_target("a/{b => c}/d.rs"), "a/c/d.rs");
+        assert_eq!(jj_rename_target("old.rs => new.rs"), "new.rs");
     }
 
     #[test]
@@ -832,21 +861,16 @@ mod tests {
         }
         let dir = TempDir::new("git");
         assert!(git(dir.path(), &["init", "-q"]));
-        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
-        assert!(git(dir.path(), &["add", "a.txt"]));
+        // Commit through the provider without relying on the machine's
+        // global git identity (CI runners have none).
         assert!(git(
             dir.path(),
-            &[
-                "-c",
-                "user.email=t@example.com",
-                "-c",
-                "user.name=t",
-                "commit",
-                "-q",
-                "-m",
-                "initial",
-            ]
+            &["config", "user.email", "test@example.com"]
         ));
+        assert!(git(dir.path(), &["config", "user.name", "Test User"]));
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        assert!(git(dir.path(), &["add", "a.txt"]));
+        assert!(git(dir.path(), &["commit", "-q", "-m", "initial"]));
 
         let provider = GitProvider::new(dir.path().to_path_buf());
         assert!(!provider.head_label().unwrap().is_empty());
