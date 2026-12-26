@@ -362,37 +362,50 @@ impl App {
         app
     }
 
-    /// Every selectable theme: the built-ins then user themes.
+    /// Every selectable theme: user themes (which override built-ins of the
+    /// same name) followed by the remaining built-in themes.
     fn themes(&self) -> Vec<(String, Theme)> {
-        let mut themes: Vec<(String, Theme)> = Theme::names()
-            .iter()
-            .filter_map(|name| Theme::builtin(name).map(|theme| ((*name).to_string(), theme)))
-            .collect();
+        let mut themes: Vec<(String, Theme)> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         for theme in &self.user_themes {
-            themes.push((theme.name.to_ascii_lowercase(), theme.clone()));
+            let key = theme.name.to_ascii_lowercase();
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key.clone());
+            themes.push((key, theme.clone()));
+        }
+        for name in Theme::names() {
+            let key = (*name).to_string();
+            if seen.contains(&key) {
+                continue;
+            }
+            if let Some(theme) = Theme::builtin(name) {
+                themes.push((key, theme));
+            }
         }
         themes
     }
 
+    /// Resolves a theme name, with user themes taking priority over built-ins.
+    fn resolve_theme(&self, name: &str) -> Option<Theme> {
+        let wanted = name.trim();
+        self.user_themes
+            .iter()
+            .find(|theme| theme.name.eq_ignore_ascii_case(wanted))
+            .cloned()
+            .or_else(|| Theme::builtin(wanted))
+    }
+
     /// Switches to a theme by name, returning false when it is unknown.
     fn set_theme(&mut self, ctx: &egui::Context, name: &str) -> bool {
-        let found = Theme::builtin(name)
-            .or_else(|| {
-                self.user_themes
-                    .iter()
-                    .find(|t| t.name.eq_ignore_ascii_case(name))
-                    .cloned()
-            })
-            .map(|theme| (name.to_ascii_lowercase(), theme));
-        match found {
-            Some((name, theme)) => {
-                self.theme = theme;
-                self.theme_name = name;
-                self.apply_theme(ctx);
-                true
-            }
-            None => false,
-        }
+        let Some(theme) = self.resolve_theme(name) else {
+            return false;
+        };
+        self.theme_name = theme.name.to_ascii_lowercase();
+        self.theme = theme;
+        self.apply_theme(ctx);
+        true
     }
 
     /// Cycles to the next theme (`Alt+T`).
@@ -1609,6 +1622,25 @@ mod tests {
             .any(|(command, _)| *command == EditorCommand::Save));
         assert!(filter_palette(&entries, "zzzzz").is_empty());
         assert_eq!(filter_palette(&entries, "").len(), entries.len());
+    }
+
+    #[test]
+    fn user_theme_overrides_builtin_with_same_name() {
+        let mut app = App::new_for_tests();
+        let mut custom = Theme::dark();
+        custom.name = "dark".into();
+        custom.ui.background = Rgb::new(1, 2, 3);
+        app.user_themes = vec![custom];
+
+        let resolved = app.resolve_theme("dark").expect("dark resolves");
+        assert_eq!(resolved.ui.background, Rgb::new(1, 2, 3));
+        let themes = app.themes();
+        assert_eq!(
+            themes.iter().filter(|(name, _)| name == "dark").count(),
+            1,
+            "the user theme replaces the built-in entry"
+        );
+        assert_eq!(themes.len(), Theme::names().len());
     }
 
     #[test]

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
+  "version": "0.9.7",
+  "description": "Lightweight multi-frontend text editor with LSP, TextWrite scripting and VCS support",
+  "homepage": "https://github.com/Fast-Text-editor/Fast-text-editor",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Fast-Text-editor/Fast-text-editor/releases/download/v0.9.7/fast-text-x86_64-pc-windows-msvc.zip",
+      "hash": "0c3585928dc7b0e8bb9936af2cc6a8d3c30fa6dc916ed7043f5f216b6f0f4339",
+      "extract_dir": "fast-text-x86_64-pc-windows-msvc"
+    }
+  },
+  "bin": [
+    "fast-text.exe",
+    "ft.exe",
+    "textwrite.exe",
+    "tw.exe",
+    "fast-text-gui.exe"
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Fast-Text-editor/Fast-text-editor/releases/download/v$version/fast-text-x86_64-pc-windows-msvc.zip",
+        "hash": {
+          "url": "$url.sha256"
+        }
+      }
+    }
+  }
+}

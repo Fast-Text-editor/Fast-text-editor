@@ -29,16 +29,69 @@
 - **Indentation Folds & Session Restore:** Collapse blocks with `Alt+Z`; tabs, split layout, cursors, scroll, and folds reopen where you left them when `ft` starts with no file arguments.
 - **In-editor Diff View:** Compare the buffer against the git index (including unsaved edits) with unified or side-by-side layouts and a resizable divider.
 
-## Quick start
+## Install
+
+### Homebrew (macOS and Linux)
+
+```sh
+brew install Fast-Text-editor/tap/fast-text
+```
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add fast-text https://github.com/Fast-Text-editor/scoop-bucket
+scoop install fast-text
+```
+
+### WinGet (Windows)
+
+```powershell
+winget install --id FastTextEditor.FastText --exact
+```
+
+### AUR (Arch Linux)
+
+```sh
+yay -S fast-text-bin
+```
+
+Or build the package manually:
+
+```sh
+git clone https://aur.archlinux.org/fast-text-bin.git
+cd fast-text-bin && makepkg -si
+```
+
+### Cargo (from crates.io)
+
+```sh
+cargo install fast-text-tui   # installs fast-text and ft
+cargo install fast-text-gui   # installs fast-text-gui
+cargo install textwrite       # installs textwrite and tw
+```
+
+### Install script
+
+Linux and macOS:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Fast-Text-editor/Fast-text-editor/main/install.sh | sh
 ```
 
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Fast-Text-editor/Fast-text-editor/main/install.ps1 | iex
+```
+
+### Quick start
+
 ```sh
 ft file.rs          # open a file
 ft -O a.rs b.rs     # open as split panes
 ft --gui file.rs    # launch native GUI (if installed)
+fast-text --init-config   # write config.toml, 12 themes and 47 plugins to disk
 ```
 
 <details>
@@ -54,12 +107,6 @@ ft --gui file.rs    # launch native GUI (if installed)
 | `--version TAG` | Install a specific release tag |
 | `--gui` / `--no-gui` | Install or skip `fast-text-gui` |
 | `--no-modify-path` | Do not edit shell rc files |
-
-Windows PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/Fast-Text-editor/Fast-text-editor/main/install.ps1 | iex
-```
 
 ### Build from source
 

@@ -6,7 +6,7 @@
 //! means "all defaults", and an unknown setting is reported but never fatal.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fast_text_plugin::{CursorStyle, KeyName, KeySpec};
 
@@ -171,7 +171,18 @@ impl Config {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        if cfg!(windows) {
+                            std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })?;
         Some(base.join("fast-text").join("config.toml"))
     }
 
@@ -500,6 +511,112 @@ impl Config {
     }
 }
 
+/// Summary of the files created by [`init_user_config`] / [`init_config_at`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitReport {
+    /// The config file that was written (or kept).
+    pub config_path: PathBuf,
+    /// True when the config template was written by this call.
+    pub config_written: bool,
+    /// Where built-in themes were written.
+    pub theme_dir: PathBuf,
+    /// How many theme files were written by this call.
+    pub themes_written: usize,
+    /// Where bundled plugins were written.
+    pub plugin_dir: PathBuf,
+    /// How many plugin files were written by this call.
+    pub plugins_written: usize,
+    /// Files that already existed and were left untouched (without `force`).
+    pub skipped: usize,
+}
+
+/// Writes the embedded config template, all built-in themes and the bundled
+/// plugin catalog into the user's config directory.
+///
+/// Existing files are preserved unless `force` is true, so running this on an
+/// existing setup never discards custom themes, plugins, or settings.
+pub fn init_user_config(
+    config_override: Option<PathBuf>,
+    force: bool,
+) -> Result<InitReport, String> {
+    let overridden = config_override.is_some();
+    let config_path = config_override.or_else(Config::path).ok_or_else(|| {
+        "cannot locate a config path (set HOME or pass --config PATH)".to_string()
+    })?;
+    // With an explicit --config, put themes and plugins beside that file;
+    // otherwise use the standard XDG config directory.
+    let (theme_dir, plugin_dir) = if overridden {
+        let dir = config_path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        (dir.join("themes"), dir.join("plugins"))
+    } else {
+        let theme_dir =
+            Config::theme_dir().ok_or_else(|| "cannot locate a themes directory".to_string())?;
+        let plugin_dir = crate::registry::plugin_dir()
+            .ok_or_else(|| "cannot locate a plugins directory".to_string())?;
+        (theme_dir, plugin_dir)
+    };
+    init_config_at(&config_path, &theme_dir, &plugin_dir, force)
+}
+
+/// Writes the embedded config template, themes and bundled plugins to explicit
+/// paths. Existing files are preserved unless `force` is true.
+pub fn init_config_at(
+    config_path: &Path,
+    theme_dir: &Path,
+    plugin_dir: &Path,
+    force: bool,
+) -> Result<InitReport, String> {
+    let mut skipped = 0;
+    let config_written = write_embedded_file(config_path, TEMPLATE, force, &mut skipped)?;
+    let mut themes_written = 0;
+    for (name, source) in fast_text_theme::Theme::builtin_sources() {
+        let path = theme_dir.join(format!("{name}.toml"));
+        if write_embedded_file(&path, source, force, &mut skipped)? {
+            themes_written += 1;
+        }
+    }
+    let mut plugins_written = 0;
+    for plugin in crate::catalog::CATALOG {
+        let path = plugin_dir.join(plugin.file_name);
+        if write_embedded_file(&path, plugin.source, force, &mut skipped)? {
+            plugins_written += 1;
+        }
+    }
+    Ok(InitReport {
+        config_path: config_path.to_path_buf(),
+        config_written,
+        theme_dir: theme_dir.to_path_buf(),
+        themes_written,
+        plugin_dir: plugin_dir.to_path_buf(),
+        plugins_written,
+        skipped,
+    })
+}
+
+fn write_embedded_file(
+    path: &Path,
+    contents: &str,
+    force: bool,
+    skipped: &mut usize,
+) -> Result<bool, String> {
+    if path.exists() && !force {
+        *skipped += 1;
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+    }
+    std::fs::write(path, contents)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    Ok(true)
+}
+
 /// Rewrites `text` so that `[section]` contains `key = "value"`.
 fn upsert_toml_setting(text: &str, section: &str, key: &str, value: &str) -> String {
     let line = format!(
@@ -745,5 +862,84 @@ mod tests {
             upsert_toml_setting("[editor]\ntheme = \"dark\"\n", "console", "windows", "cmd");
         assert!(inserted.contains("[console]"));
         assert!(inserted.contains("windows = \"cmd\""));
+    }
+
+    #[test]
+    fn init_config_writes_embedded_config_themes_and_plugins() {
+        let dir = std::env::temp_dir().join(format!("ft-init-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = dir.join("config.toml");
+        let themes = dir.join("themes");
+        let plugins = dir.join("plugins");
+
+        let report = init_config_at(&config, &themes, &plugins, false).unwrap();
+        assert!(report.config_written);
+        assert_eq!(report.themes_written, fast_text_theme::Theme::names().len());
+        assert_eq!(report.plugins_written, crate::catalog::CATALOG.len());
+        assert_eq!(report.skipped, 0);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), TEMPLATE);
+
+        let (loaded, warnings) = fast_text_theme::Theme::load_dir(&themes);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(loaded.len(), fast_text_theme::Theme::names().len());
+        for name in fast_text_theme::Theme::names() {
+            assert!(loaded.iter().any(|theme| theme.name == *name), "{name}");
+        }
+
+        for plugin in crate::catalog::CATALOG {
+            let source = std::fs::read_to_string(plugins.join(plugin.file_name)).unwrap();
+            assert_eq!(source, plugin.source);
+        }
+        let manager = crate::plugin_manager::PluginManager::discover(vec![plugins.clone()], None);
+        assert_eq!(manager.entries.len(), crate::catalog::CATALOG.len());
+        let manager_failures = manager.load_failures();
+        assert!(manager_failures.is_empty(), "{manager_failures:?}");
+        let (_, scripts) = manager.build_hosts();
+        assert!(scripts.errors.is_empty(), "{:?}", scripts.errors);
+
+        // Existing files survive unless --force is passed.
+        std::fs::write(&config, "custom = true\n").unwrap();
+        let report = init_config_at(&config, &themes, &plugins, false).unwrap();
+        assert!(!report.config_written);
+        assert_eq!(report.themes_written, 0);
+        assert_eq!(report.plugins_written, 0);
+        assert_eq!(
+            report.skipped,
+            1 + fast_text_theme::Theme::names().len() + crate::catalog::CATALOG.len()
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "custom = true\n");
+
+        let report = init_config_at(&config, &themes, &plugins, true).unwrap();
+        assert!(report.config_written);
+        assert_eq!(report.themes_written, fast_text_theme::Theme::names().len());
+        assert_eq!(report.plugins_written, crate::catalog::CATALOG.len());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), TEMPLATE);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_user_config_places_assets_beside_an_explicit_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "ft-init-user-config-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = dir.join("config.toml");
+
+        let report = init_user_config(Some(config.clone()), false).unwrap();
+        assert_eq!(report.config_path, config);
+        assert_eq!(report.theme_dir, dir.join("themes"));
+        assert_eq!(report.plugin_dir, dir.join("plugins"));
+        assert!(dir.join("themes").join("one-dark.toml").is_file());
+        assert!(dir.join("plugins").is_dir());
+        let plugin_count = std::fs::read_dir(dir.join("plugins"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .count();
+        assert_eq!(plugin_count, crate::catalog::CATALOG.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

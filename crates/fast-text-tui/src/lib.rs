@@ -63,6 +63,10 @@ struct Args {
     split: bool,
     /// Launch the native GUI frontend instead of the TUI.
     gui: bool,
+    /// Write the embedded config, themes and bundled plugins, then exit.
+    init_config: bool,
+    /// With `--init-config`, overwrite files that already exist.
+    force: bool,
     /// A `ft plugin …` / `ft install …` command instead of opening files.
     command: Option<registry::PluginCommand>,
 }
@@ -74,6 +78,7 @@ Fast Text — a fast, keyboard-driven text editor
 USAGE:
     fast-text [OPTIONS] [FILE]...
     fast-text --gui [FILE]...
+    fast-text --init-config [--force] [--config PATH]
     fast-text plugin <COMMAND> [ARGS]
     fast-text install <NAME>... [--force]
 
@@ -82,6 +87,9 @@ OPTIONS:
                           $FAST_TEXT_CONFIG, else $XDG_CONFIG_HOME/fast-text/config.toml
     -O, --split           Open files as nested split panes instead of tabs
         --gui             Open the native GUI frontend (fast-text-gui)
+        --init-config     Write config.toml, all 12 built-in themes and the
+                          47 bundled plugins into the user's config directory
+        --force           With --init-config, overwrite existing files
     -h, --help            Print this help and exit
     -V, --version         Print the version and exit
     --                    Treat every later argument as a file name
@@ -110,6 +118,8 @@ fn parse_args(raw: impl Iterator<Item = OsString>) -> Result<Option<Args>, Strin
     let mut config = None;
     let mut split = false;
     let mut gui = false;
+    let mut init_config = false;
+    let mut force = false;
     let mut command = None;
     let mut literal = false;
     let mut args = raw;
@@ -147,6 +157,8 @@ fn parse_args(raw: impl Iterator<Item = OsString>) -> Result<Option<Args>, Strin
             }
             "-O" | "--split" => split = true,
             "--gui" => gui = true,
+            "--init-config" => init_config = true,
+            "--force" | "-f" => force = true,
             "-c" | "--config" => {
                 let value = args
                     .next()
@@ -168,6 +180,8 @@ fn parse_args(raw: impl Iterator<Item = OsString>) -> Result<Option<Args>, Strin
         config,
         split,
         gui,
+        init_config,
+        force,
         command,
     }))
 }
@@ -245,16 +259,63 @@ fn print_plugin_help() {
 /// Runs the editor, opening any files named on the command line.
 pub fn run_cli() -> std::io::Result<()> {
     match parse_args(std::env::args_os().skip(1)) {
-        Ok(Some(args)) => match args.command {
-            Some(command) => registry::run(&command),
-            None if args.gui => launch_gui(args.files),
-            None => run_cli_with_layout(args.files, args.config, args.split),
-        },
+        Ok(Some(args)) => {
+            if args.init_config {
+                if args.command.is_some() {
+                    eprintln!("fast-text: --init-config cannot be combined with a subcommand");
+                    std::process::exit(2);
+                }
+                return init_config_cli(args.config, args.force);
+            }
+            match args.command {
+                Some(command) => registry::run(&command),
+                None if args.gui => launch_gui(args.files),
+                None => run_cli_with_layout(args.files, args.config, args.split),
+            }
+        }
         Ok(None) => Ok(()), // --help / --version already printed
         Err(message) => {
             eprintln!("fast-text: {message}");
             eprintln!("Try 'fast-text --help' for usage.");
             std::process::exit(2);
+        }
+    }
+}
+
+/// Handles `--init-config`: writes the embedded config template, themes and
+/// bundled plugins into the user's config directory without starting the TUI.
+fn init_config_cli(config: Option<PathBuf>, force: bool) -> std::io::Result<()> {
+    match config::init_user_config(config, force) {
+        Ok(report) => {
+            println!(
+                "Config:  {} ({})",
+                report.config_path.display(),
+                if report.config_written {
+                    "written"
+                } else {
+                    "kept"
+                }
+            );
+            println!(
+                "Themes:  {} written, {} present ({})",
+                report.themes_written,
+                fast_text_theme::Theme::names().len() - report.themes_written,
+                report.theme_dir.display()
+            );
+            println!(
+                "Plugins: {} written, {} present ({})",
+                report.plugins_written,
+                crate::catalog::CATALOG.len() - report.plugins_written,
+                report.plugin_dir.display()
+            );
+            if report.skipped > 0 && !force {
+                println!("Existing files were kept; pass --force to overwrite them.");
+            }
+            Ok(())
+        }
+        Err(message) => {
+            eprintln!("fast-text: {message}");
+            std::process::exit(1);
         }
     }
 }
@@ -485,6 +546,18 @@ mod tests {
         let args = parse(&["--config=/tmp/y.toml"]).unwrap().unwrap();
         assert!(args.files.is_empty());
         assert_eq!(args.config, Some(PathBuf::from("/tmp/y.toml")));
+    }
+
+    #[test]
+    fn init_config_flag_is_recognized_without_files() {
+        let args = parse(&["--init-config", "--force", "--config", "/tmp/c.toml"])
+            .unwrap()
+            .unwrap();
+        assert!(args.init_config);
+        assert!(args.force);
+        assert!(args.files.is_empty());
+        assert_eq!(args.config, Some(PathBuf::from("/tmp/c.toml")));
+        assert!(!parse(&["a.txt"]).unwrap().unwrap().init_config);
     }
 
     #[test]

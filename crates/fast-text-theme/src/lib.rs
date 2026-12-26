@@ -23,7 +23,7 @@
 //! the colors it wants to change. Unknown keys are reported as warnings rather
 //! than errors, which keeps old themes loading after the schema grows.
 //!
-//! The eleven built-in themes are themselves TOML files compiled into the crate
+//! The twelve built-in themes are themselves TOML files compiled into the crate
 //! (`themes/*.toml`), so the frontends share exactly one definition of each
 //! palette. User themes live in `~/.config/fast-text/themes/*.toml` (see
 //! [`Theme::load_dir`]).
@@ -276,6 +276,21 @@ impl Theme {
         BUILTIN_NAMES
     }
 
+    /// Every built-in theme as `(canonical name, TOML source)`, embedded at
+    /// compile time. Useful for writing a starter theme directory on disk.
+    pub fn builtin_sources() -> &'static [(&'static str, &'static str)] {
+        BUILTINS
+    }
+
+    /// The embedded TOML source of a built-in theme, ignoring case and
+    /// separators (`One_Dark` resolves to `one-dark`).
+    pub fn builtin_source(name: &str) -> Option<&'static str> {
+        let wanted = normalize_name(name);
+        BUILTINS.iter().find_map(|(candidate, source)| {
+            (normalize_name(candidate) == wanted).then_some(*source)
+        })
+    }
+
     /// A built-in theme by name, ignoring case, `_` and spaces.
     pub fn builtin(name: &str) -> Option<Theme> {
         let wanted = normalize_name(name);
@@ -405,29 +420,29 @@ impl Theme {
         Theme::parse(&source).map_err(|e| e.with_file(path))
     }
 
-    /// The per-user theme directory, usually `~/.config/fast-text/themes`.
-    ///
-    /// `XDG_CONFIG_HOME` wins on Unix; Windows uses `%APPDATA%`; macOS uses
-    /// `~/Library/Application Support`. Returns `None` only when the platform
-    /// gives us no home directory at all.
+    /// The per-user theme directory: `$XDG_CONFIG_HOME/fast-text/themes`,
+    /// else `~/.config/fast-text/themes`. This matches the TUI config and
+    /// plugin directories on every platform. Returns `None` only when no
+    /// config/home directory can be found.
     pub fn user_dir() -> Option<PathBuf> {
         if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(dir).join("fast-text").join("themes"));
         }
-        if cfg!(windows) {
-            if let Some(dir) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-                return Some(PathBuf::from(dir).join("fast-text").join("themes"));
-            }
-        }
-        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-        let base = if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                if cfg!(windows) {
+                    std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())
+                } else {
+                    None
+                }
+            })?;
+        Some(
             PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-        } else {
-            PathBuf::from(home).join(".config")
-        };
-        Some(base.join("fast-text").join("themes"))
+                .join(".config")
+                .join("fast-text")
+                .join("themes"),
+        )
     }
 
     /// Loads every `*.toml` theme in a directory, sorted by file name.
@@ -708,7 +723,12 @@ mod tests {
             assert_eq!(theme.name, *name);
             assert_eq!(Theme::canonical_name(name), Some(*name));
             assert_ne!(theme.ui.background, theme.ui.foreground, "{name}");
+            let source = Theme::builtin_source(name).unwrap_or_else(|| panic!("{name} source"));
+            assert_eq!(Theme::builtin_source(&name.replace('-', "_")), Some(source));
+            assert!(source.contains("name ="));
         }
+        assert_eq!(Theme::builtin_sources().len(), Theme::names().len());
+        assert!(Theme::builtin_source("not-a-theme").is_none());
     }
 
     #[test]

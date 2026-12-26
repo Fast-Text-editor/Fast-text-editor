@@ -160,3 +160,93 @@ jobs:
           else
             gh release create "$TAG" --title "$TAG" --repo "$GITHUB_REPOSITORY" "${notes[@]}" "${assets[@]}"
           fi
+
+  # Refresh the manifests from the release's .sha256 assets and publish them.
+  # Every external step is skipped when its repository/secret is unset:
+  #   HOMEBREW_TAP_TOKEN, SCOOP_BUCKET_TOKEN, AUR_USERNAME, AUR_EMAIL,
+  #   AUR_SSH_PRIVATE_KEY, WINGET_TOKEN.
+  publish-packages:
+    name: Publish package manifests
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+      AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+      AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update packaging manifests
+        run: |
+          set -euo pipefail
+          ./scripts/update-packages.sh "$TAG"
+          git diff -- packaging
+
+      - name: Publish Homebrew formula
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          TOKEN: ${{ env.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            clone --depth 1 "https://github.com/Fast-Text-editor/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp packaging/homebrew/fast-text.rb tap/Formula/fast-text.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/fast-text.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew formula already up to date"
+          else
+            git commit -m "fast-text ${TAG}"
+            git -c http.extraheader="AUTHORIZATION: basic ${auth}" push origin HEAD
+          fi
+
+      - name: Publish Scoop manifest
+        if: env.SCOOP_BUCKET_TOKEN != ''
+        env:
+          TOKEN: ${{ env.SCOOP_BUCKET_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            clone --depth 1 "https://github.com/Fast-Text-editor/scoop-bucket.git" bucket
+          mkdir -p bucket/bucket
+          cp packaging/scoop/fast-text.json bucket/bucket/fast-text.json
+          cd bucket
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/fast-text.json
+          if git diff --cached --quiet; then
+            echo "Scoop manifest already up to date"
+          else
+            git commit -m "fast-text ${TAG}"
+            git -c http.extraheader="AUTHORIZATION: basic ${auth}" push origin HEAD
+          fi
+
+      - name: Publish AUR package
+        if: env.AUR_USERNAME != '' && env.AUR_EMAIL != '' && env.AUR_SSH_PRIVATE_KEY != ''
+        uses: KSXGitHub/github-actions-deploy-aur@v4
+        with:
+          pkgname: fast-text-bin
+          pkgbuild: ./packaging/aur/PKGBUILD
+          commit_username: ${{ env.AUR_USERNAME }}
+          commit_email: ${{ env.AUR_EMAIL }}
+          ssh_private_key: ${{ env.AUR_SSH_PRIVATE_KEY }}
+          commit_message: "Update to ${{ github.ref_name }}"
+
+      - name: Publish WinGet manifests
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: FastTextEditor.FastText
+          installers-regex: 'fast-text-x86_64-pc-windows-msvc\.zip$'
+          token: ${{ env.WINGET_TOKEN }}
+          release-tag: ${{ github.ref_name }}

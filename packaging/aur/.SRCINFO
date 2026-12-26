@@ -1,0 +1,23 @@
+pkgbase = fast-text-bin
+	pkgdesc = Lightweight multi-frontend text editor with LSP, TextWrite scripting and VCS support
+	pkgver = 0.9.7
+	pkgrel = 1
+	url = https://github.com/Fast-Text-editor/Fast-text-editor
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = glibc
+	depends = gcc-libs
+	provides = fast-text
+	provides = ft
+	provides = textwrite
+	provides = tw
+	provides = fast-text-gui
+	conflicts = fast-text
+	options = !strip
+	source_x86_64 = fast-text-x86_64-unknown-linux-gnu.tar.gz::https://github.com/Fast-Text-editor/Fast-text-editor/releases/download/v0.9.7/fast-text-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = 9afc269ddf7195713e9217c6e106ae1a2552633bb4eaa4d11a67a56fdfc649c8
+	source_aarch64 = fast-text-aarch64-unknown-linux-gnu.tar.gz::https://github.com/Fast-Text-editor/Fast-text-editor/releases/download/v0.9.7/fast-text-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = 4daa61414d64eaadfa3a83a291e05e6653411a1f7284ce06fa1a48bcc6da38e2
+
+pkgname = fast-text-bin

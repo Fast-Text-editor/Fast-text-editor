@@ -4415,14 +4415,10 @@ impl App {
     }
 
     /// Resolves a theme name to a theme, its canonical name, and whether it is
-    /// dark. Built-in themes win; then any theme a plugin defined.
+    /// dark. User themes override built-ins of the same name; plugin-defined
+    /// themes are the final fallback.
     pub fn resolve_theme(&self, name: &str) -> Option<(Theme, String, bool)> {
         let trimmed = name.trim();
-        if let Some(theme) = Theme::by_name(trimmed) {
-            let canonical = Theme::canonical_name(trimmed).unwrap_or("dark").to_string();
-            let dark = Theme::is_dark(&canonical);
-            return Some((theme, canonical, dark));
-        }
         let wanted = normalize_name(trimmed);
         if let Some(theme) = self
             .user_themes
@@ -4432,6 +4428,11 @@ impl App {
             let dark = theme.dark;
             let name = theme.name.clone();
             return Some((theme.clone(), name, dark));
+        }
+        if let Some(theme) = Theme::by_name(trimmed) {
+            let canonical = Theme::canonical_name(trimmed).unwrap_or("dark").to_string();
+            let dark = Theme::is_dark(&canonical);
+            return Some((theme, canonical, dark));
         }
         for (candidate, colors) in self.scripts.themes() {
             if normalize_name(&candidate) == wanted {
@@ -4458,17 +4459,25 @@ impl App {
         }
     }
 
-    /// Every switchable theme title, built-ins first, then plugin themes.
+    /// Every switchable theme title, with user overrides replacing built-ins
+    /// of the same name and plugin themes last.
     pub fn theme_titles(&self) -> Vec<String> {
-        let mut titles: Vec<String> = Theme::names()
-            .iter()
-            .map(|name| format!("Theme: {}", theme_display_name(name)))
-            .collect();
+        let mut seen = BTreeSet::new();
+        let mut titles = Vec::new();
         for theme in &self.user_themes {
-            titles.push(format!("Theme: {}", theme.name));
+            if seen.insert(normalize_name(&theme.name)) {
+                titles.push(format!("Theme: {}", theme.name));
+            }
+        }
+        for name in Theme::names() {
+            if seen.insert(normalize_name(name)) {
+                titles.push(format!("Theme: {}", theme_display_name(name)));
+            }
         }
         for name in self.scripts.theme_names() {
-            titles.push(format!("Theme: {name}"));
+            if seen.insert(normalize_name(&name)) {
+                titles.push(format!("Theme: {name}"));
+            }
         }
         titles
     }
@@ -8827,6 +8836,31 @@ mod tests {
         // Config ids work too.
         assert!(app.run_command("theme_nord"));
         assert_eq!(app.theme_name, "nord");
+    }
+
+    #[test]
+    fn user_theme_overrides_builtin_with_same_name() {
+        let mut app = empty_app();
+        let mut custom = Theme::dark();
+        custom.name = "dark".to_string();
+        custom.background = Color::Rgb(1, 2, 3);
+        app.user_themes = vec![custom];
+
+        let (resolved, name, dark) = app.resolve_theme("dark").expect("dark resolves");
+        assert_eq!(name, "dark");
+        assert!(dark);
+        assert_eq!(resolved.background, Color::Rgb(1, 2, 3));
+        assert!(app.apply_theme_name("dark"));
+        assert_eq!(app.theme.background, Color::Rgb(1, 2, 3));
+        let titles = app.theme_titles();
+        assert_eq!(
+            titles
+                .iter()
+                .filter(|title| title.as_str() == "Theme: dark")
+                .count(),
+            1,
+            "{titles:?}"
+        );
     }
 
     #[test]

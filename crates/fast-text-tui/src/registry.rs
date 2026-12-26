@@ -234,8 +234,20 @@ pub fn validate_file_name(file: &str) -> Result<(), String> {
 /// `$XDG_CONFIG_HOME/fast-text/plugins`, falling back to `~/.config/fast-text/plugins`.
 pub fn plugin_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    if cfg!(windows) {
+                        std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())
+                    } else {
+                        None
+                    }
+                })
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
     Some(base.join("fast-text").join("plugins"))
 }
 

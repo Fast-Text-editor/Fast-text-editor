@@ -1,0 +1,34 @@
+# Maintainer: Fast Text contributors <https://github.com/Fast-Text-editor/Fast-text-editor>
+pkgname=fast-text-bin
+pkgver=0.9.7
+pkgrel=1
+pkgdesc="Lightweight multi-frontend text editor with LSP, TextWrite scripting and VCS support"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Fast-Text-editor/Fast-text-editor"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+provides=('fast-text' 'ft' 'textwrite' 'tw' 'fast-text-gui')
+conflicts=('fast-text')
+options=('!strip')
+
+source_x86_64=("fast-text-x86_64-unknown-linux-gnu.tar.gz::${url}/releases/download/v${pkgver}/fast-text-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('9afc269ddf7195713e9217c6e106ae1a2552633bb4eaa4d11a67a56fdfc649c8')
+source_aarch64=("fast-text-aarch64-unknown-linux-gnu.tar.gz::${url}/releases/download/v${pkgver}/fast-text-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_aarch64=('4daa61414d64eaadfa3a83a291e05e6653411a1f7284ce06fa1a48bcc6da38e2')
+
+package() {
+  local target
+  case "$CARCH" in
+    x86_64) target="x86_64-unknown-linux-gnu" ;;
+    aarch64) target="aarch64-unknown-linux-gnu" ;;
+    *) error "Unsupported architecture: $CARCH" ;;
+  esac
+
+  local root="${srcdir}/fast-text-${target}"
+  install -d "${pkgdir}/usr/bin"
+  for binary in fast-text ft textwrite tw fast-text-gui; do
+    install -Dm755 "${root}/${binary}" "${pkgdir}/usr/bin/${binary}"
+  done
+  install -Dm644 "${root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${root}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}
