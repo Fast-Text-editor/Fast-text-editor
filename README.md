@@ -56,12 +56,14 @@ winget install --id FastTextEditor.FastText --exact
 yay -S fast-text-bin
 ```
 
-Or build the package manually:
-
-```sh
-git clone https://aur.archlinux.org/fast-text-bin.git
-cd fast-text-bin && makepkg -si
-```
+> The AUR package is being published; AUR account registration is
+> temporarily closed upstream. Until `fast-text-bin` appears on AUR, build
+> it directly from the PKGBUILD in this repository:
+>
+> ```sh
+> git clone https://github.com/Fast-Text-editor/Fast-text-editor.git
+> cd Fast-text-editor/packaging/aur && makepkg -si
+> ```
 
 ### Cargo (from crates.io)
 
