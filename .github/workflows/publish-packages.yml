@@ -1,0 +1,82 @@
+name: Publish package manifests
+
+# Manually (re)publish the Homebrew formula and Scoop manifest for an
+# existing release tag, without cutting a new release. The automatic path
+# for new tags lives in release.yml (`publish-packages` job).
+#
+# Required secrets (each step is skipped when its secret is unset):
+#   HOMEBREW_TAP_TOKEN   Contents write on Fast-Text-editor/homebrew-tap
+#   SCOOP_BUCKET_TOKEN   Contents write on Fast-Text-editor/scoop-bucket
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v0.9.7"
+        required: true
+        default: "v0.9.7"
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+  SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+
+jobs:
+  publish:
+    name: Publish Homebrew + Scoop manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update packaging manifests
+        run: |
+          set -euo pipefail
+          ./scripts/update-packages.sh "$TAG"
+          git diff -- packaging
+
+      - name: Publish Homebrew formula
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          TOKEN: ${{ env.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            clone --depth 1 "https://github.com/Fast-Text-editor/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp packaging/homebrew/fast-text.rb tap/Formula/fast-text.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/fast-text.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew formula already up to date"
+          else
+            git commit -m "fast-text ${TAG}"
+            git -c http.extraheader="AUTHORIZATION: basic ${auth}" push origin HEAD
+          fi
+
+      - name: Publish Scoop manifest
+        if: env.SCOOP_BUCKET_TOKEN != ''
+        env:
+          TOKEN: ${{ env.SCOOP_BUCKET_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            clone --depth 1 "https://github.com/Fast-Text-editor/scoop-bucket.git" bucket
+          mkdir -p bucket/bucket
+          cp packaging/scoop/fast-text.json bucket/bucket/fast-text.json
+          cd bucket
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/fast-text.json
+          if git diff --cached --quiet; then
+            echo "Scoop manifest already up to date"
+          else
+            git commit -m "fast-text ${TAG}"
+            git -c http.extraheader="AUTHORIZATION: basic ${auth}" push origin HEAD
+          fi
