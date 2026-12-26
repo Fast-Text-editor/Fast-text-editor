@@ -25,8 +25,15 @@ class FastText < Formula
   end
 
   def install
-    root = Dir["fast-text-*"].find { |path| File.directory?(path) }
-    odie "expected the release archive to unpack a fast-text-* directory" if root.nil?
+    # Homebrew extracts a single-top-directory archive into the build
+    # directory itself, so the binaries are either at the root or inside a
+    # `fast-text-*` subdirectory depending on the Homebrew version.
+    root = if File.exist?("fast-text")
+      "."
+    else
+      Dir["fast-text-*"].find { |path| File.directory?(path) }
+    end
+    odie "expected the release archive to contain the fast-text binaries" if root.nil?
 
     %w[fast-text ft textwrite tw fast-text-gui].each do |binary|
       bin.install "#{root}/#{binary}"
