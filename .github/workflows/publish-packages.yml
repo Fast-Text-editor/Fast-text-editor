@@ -5,8 +5,11 @@ name: Publish package manifests
 # for new tags lives in release.yml (`publish-packages` job).
 #
 # Required secrets (each step is skipped when its secret is unset):
-#   HOMEBREW_TAP_TOKEN   Contents write on Fast-Text-editor/homebrew-tap
-#   SCOOP_BUCKET_TOKEN   Contents write on Fast-Text-editor/scoop-bucket
+#   HOMEBREW_TAP_TOKEN     Contents write on Fast-Text-editor/homebrew-tap
+#   SCOOP_BUCKET_TOKEN     Contents write on Fast-Text-editor/scoop-bucket
+#   AUR_USERNAME           AUR account username
+#   AUR_EMAIL              AUR commit email
+#   AUR_SSH_PRIVATE_KEY    SSH private key registered with the AUR account
 
 on:
   workflow_dispatch:
@@ -23,6 +26,9 @@ env:
   TAG: ${{ inputs.tag }}
   HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
   SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+  AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+  AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+  AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
 
 jobs:
   publish:
@@ -80,3 +86,14 @@ jobs:
             git commit -m "fast-text ${TAG}"
             git -c http.extraheader="AUTHORIZATION: basic ${auth}" push origin HEAD
           fi
+
+      - name: Publish AUR package
+        if: env.AUR_USERNAME != '' && env.AUR_EMAIL != '' && env.AUR_SSH_PRIVATE_KEY != ''
+        uses: KSXGitHub/github-actions-deploy-aur@v4
+        with:
+          pkgname: fast-text-bin
+          pkgbuild: ./packaging/aur/PKGBUILD
+          commit_username: ${{ env.AUR_USERNAME }}
+          commit_email: ${{ env.AUR_EMAIL }}
+          ssh_private_key: ${{ env.AUR_SSH_PRIVATE_KEY }}
+          commit_message: "Update to ${{ inputs.tag }}"
