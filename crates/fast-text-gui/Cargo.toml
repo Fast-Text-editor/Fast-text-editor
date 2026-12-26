@@ -26,3 +26,6 @@ fast-text-update.workspace = true
 fast-text-theme.workspace = true
 fast-text-plugin = { workspace = true, features = ["rhai"] }
 resvg = "0.50"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
