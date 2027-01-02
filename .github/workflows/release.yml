@@ -57,6 +57,33 @@ jobs:
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} -p fast-text-tui -p textwrite -p fast-text-gui
 
+      # Linux also ships distro packages built from the same binaries:
+      #   fast-text_<version>_<arch>.deb   (cargo deb)
+      #   fast-text-<version>.<arch>.rpm   (cargo generate-rpm)
+      - name: Install packaging tools
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Package (.deb/.rpm)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          target="${{ matrix.target }}"
+          cargo deb --no-build -p fast-text-tui --target "$target"
+          # cargo-generate-rpm's -p takes the package's directory path.
+          cargo generate-rpm -p crates/fast-text-tui --target "$target"
+          # Stage the packages at the workspace root (next to the tarball) so
+          # they land flat in the artifact rather than in a subdirectory.
+          find target -type f \( -name '*.deb' -o -name '*.rpm' \) -exec cp -v {} . \;
+          for f in *.deb *.rpm; do
+            sha256sum "$f" > "$f.sha256"
+          done
+          ls -l ./*.deb ./*.rpm ./*.deb.sha256 ./*.rpm.sha256
+
       - name: Package (Unix)
         if: runner.os != 'Windows'
         id: package
@@ -94,7 +121,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: fast-text-${{ matrix.target }}
-          path: ${{ steps.package.outputs.asset || steps.package_windows.outputs.asset }}
+          path: |
+            ${{ steps.package.outputs.asset || steps.package_windows.outputs.asset }}
+            *.deb
+            *.rpm
+            *.sha256
           if-no-files-found: error
 
   release:
@@ -117,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for f in *.tar.gz *.zip; do
+          for f in *.tar.gz *.zip *.deb *.rpm; do
             sha256sum "$f" > "$f.sha256"
           done
           cat ./*.sha256
@@ -148,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          assets=(artifacts/*.tar.gz artifacts/*.zip artifacts/*.sha256)
+          assets=(artifacts/*.tar.gz artifacts/*.zip artifacts/*.deb artifacts/*.rpm artifacts/*.sha256)
           if [ -f notes.md ]; then
             notes=(--notes-file notes.md)
           else

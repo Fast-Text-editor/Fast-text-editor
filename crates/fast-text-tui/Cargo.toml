@@ -47,3 +47,58 @@ arboard = "3"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# --- cargo-binstall -------------------------------------------------------
+# The release archives are named after the project (`fast-text-<target>.*`),
+# not after this crate, so the default URL guess does not apply. Each archive
+# unpacks into a single `fast-text-<target>/` directory holding all binaries.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/fast-text-{ target }.{ archive-format }"
+bin-dir = "fast-text-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+# Windows releases ship a .zip instead of a .tar.gz.
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+# --- Debian package (cargo deb) -------------------------------------------
+# `cargo deb --no-build -p fast-text-tui --target <triple>` packages the five
+# release binaries; `target/release/` is rewritten by cargo-deb to the actual
+# (possibly cross-compiled) target directory.
+[package.metadata.deb]
+name = "fast-text"
+section = "editors"
+priority = "optional"
+depends = "$auto"
+extended-description = """\
+Fast Text is a lightweight text editor written in Rust with terminal (TUI), \
+native desktop GUI and Web/WASM frontends sharing one rope-based engine. It \
+includes built-in LSP, 340+ languages, TextWrite and Rhai scripting, a DAP \
+debugger, Git and Jujutsu support, and 47 bundled plugins.\
+"""
+assets = [
+    ["target/release/fast-text", "usr/bin/fast-text", "755"],
+    ["target/release/ft", "usr/bin/ft", "755"],
+    ["target/release/fast-text-gui", "usr/bin/fast-text-gui", "755"],
+    ["target/release/textwrite", "usr/bin/textwrite", "755"],
+    ["target/release/tw", "usr/bin/tw", "755"],
+    ["../../LICENSE", "usr/share/doc/fast-text/LICENSE", "644"],
+    ["../../README.md", "usr/share/doc/fast-text/README.md", "644"],
+]
+
+# --- RPM package (cargo generate-rpm) -------------------------------------
+# `cargo generate-rpm -p fast-text-tui --target <triple>`; asset sources are
+# resolved relative to the workspace root first, then the package directory.
+[package.metadata.generate-rpm]
+name = "fast-text"
+summary = "Lightweight multi-frontend text editor with LSP, TextWrite scripting and VCS support"
+license = "MIT"
+url = "https://github.com/Fast-Text-editor/Fast-text-editor"
+assets = [
+    { source = "target/release/fast-text", dest = "/usr/bin/fast-text", mode = "755" },
+    { source = "target/release/ft", dest = "/usr/bin/ft", mode = "755" },
+    { source = "target/release/fast-text-gui", dest = "/usr/bin/fast-text-gui", mode = "755" },
+    { source = "target/release/textwrite", dest = "/usr/bin/textwrite", mode = "755" },
+    { source = "target/release/tw", dest = "/usr/bin/tw", mode = "755" },
+    { source = "LICENSE", dest = "/usr/share/doc/fast-text/LICENSE", mode = "644", doc = true },
+]

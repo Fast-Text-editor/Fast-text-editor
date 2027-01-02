@@ -65,12 +65,49 @@ yay -S fast-text-bin
 > cd Fast-text-editor/packaging/aur && makepkg -si
 > ```
 
+### Debian / Ubuntu (.deb)
+
+Download the `.deb` for your architecture from the
+[releases page](https://github.com/Fast-Text-editor/Fast-text-editor/releases)
+(the asset is named `fast-text_<version>_<arch>.deb`):
+
+```sh
+sudo apt install ./fast-text_*_amd64.deb
+```
+
+### Fedora / RHEL (.rpm)
+
+Download the `.rpm` for your architecture from the
+[releases page](https://github.com/Fast-Text-editor/Fast-text-editor/releases)
+(the asset is named `fast-text-<version>.<arch>.rpm`):
+
+```sh
+sudo dnf install ./fast-text-*.x86_64.rpm
+```
+
+### Nix
+
+```sh
+nix run github:Fast-Text-editor/Fast-text-editor        # run without installing
+nix profile install github:Fast-Text-editor/Fast-text-editor
+```
+
+The flake packages the prebuilt release binaries for `x86_64-linux`,
+`aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`, and exposes a dev shell
+with Rust and the GUI build dependencies (`nix develop`).
+
 ### Cargo (from crates.io)
 
 ```sh
 cargo install fast-text-tui   # installs fast-text and ft
 cargo install fast-text-gui   # installs fast-text-gui
 cargo install textwrite       # installs textwrite and tw
+```
+
+Or download the prebuilt release binaries instead of compiling:
+
+```sh
+cargo binstall fast-text-tui
 ```
 
 ### Install script

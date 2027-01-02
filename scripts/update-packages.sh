@@ -10,6 +10,7 @@
 #   packaging/scoop/fast-text.json
 #   packaging/aur/PKGBUILD and packaging/aur/.SRCINFO
 #   packaging/winget/*.yaml
+#   flake.nix (version and per-system tarball SHA256)
 #
 # Requires bash, curl or wget, awk, grep, and the usual coreutils.
 
@@ -251,6 +252,33 @@ for file in "${ROOT}"/packaging/winget/*.yaml; do
         { print }
     ' | rewrite_file "$file"
 done
+
+# --- Nix flake ------------------------------------------------------------
+
+FLAKE="${ROOT}/flake.nix"
+cat "$FLAKE" | awk \
+    -v version="$VERSION" \
+    -v sha_linux_x64="$sha_linux_x64" \
+    -v sha_linux_arm64="$sha_linux_arm64" \
+    -v sha_macos_x64="$sha_macos_x64" \
+    -v sha_macos_arm64="$sha_macos_arm64" '
+    /^ *version = "[0-9]/ {
+        sub(/"[^"]*"/, "\"" version "\"")
+        print
+        next
+    }
+    /target = "x86_64-unknown-linux-gnu"/ { pending = sha_linux_x64 }
+    /target = "aarch64-unknown-linux-gnu"/ { pending = sha_linux_arm64 }
+    /target = "x86_64-apple-darwin"/ { pending = sha_macos_x64 }
+    /target = "aarch64-apple-darwin"/ { pending = sha_macos_arm64 }
+    /sha256 = "[0-9a-f]+"/ {
+        if (pending != "") {
+            sub(/"[^"]*"/, "\"" pending "\"")
+            pending = ""
+        }
+    }
+    { print }
+' | rewrite_file "$FLAKE"
 
 echo "Updated packaging manifests for ${TAG}"
 echo "  Homebrew macOS arm64: ${sha_macos_arm64}"
